@@ -5,6 +5,13 @@
 <h1 align="center">MySpeak</h1>
 
 <p align="center">
+  <a href="https://github.com/itsaslanov/myspeak/actions/workflows/ci.yml"><img src="https://github.com/itsaslanov/myspeak/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black" alt="React 18" />
+  <img src="https://img.shields.io/badge/Socket.IO-4-010101?logo=socketdotio" alt="Socket.IO" />
+  <img src="https://img.shields.io/badge/Agora-RTC-099DFD" alt="Agora RTC" />
+</p>
+
+<p align="center">
   Voice rooms in the browser. Pick a name, join a room, start talking.<br />
   <a href="https://myspeak.team"><strong>myspeak.team</strong></a>
 </p>
