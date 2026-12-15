@@ -128,3 +128,8 @@ public/                Logo and memoji avatars
 ## Support
 
 If you enjoy MySpeak, you can support it at [myspeak.team/donate](https://myspeak.team/donate).
+
+## License
+
+© 2026 Azizbek Aslanov. All rights reserved.
+The source is public for portfolio review only.
