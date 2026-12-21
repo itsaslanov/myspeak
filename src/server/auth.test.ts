@@ -11,9 +11,6 @@ function memoryStore(initial: Record<string, string> = {}): AdminStore & { rows:
     async getAdminPasswordHash(username) {
       return rows[username] ?? null;
     },
-    async countAdmins() {
-      return Object.keys(rows).length;
-    },
     async saveAdminCredentials(username, password) {
       rows[username] = hashPassword(password);
       return true;
@@ -59,6 +56,15 @@ describe("createAdminAuth", () => {
     const auth = createAdminAuth({ secret: SECRET, envUser: "", envPassword: "", store });
     expect(await auth.validateLogin("alice", "pw")).toBe(true);
     expect(await auth.validateLogin("alice", "nope")).toBe(false);
+  });
+
+  it("does not create an account when the admin table is empty", async () => {
+    const store = memoryStore();
+    const save = vi.spyOn(store, "saveAdminCredentials");
+    const auth = createAdminAuth({ secret: SECRET, envUser: "", envPassword: "", store });
+    expect(await auth.validateLogin("intruder", "anything")).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect(store.rows).toEqual({});
   });
 
   it("does not accept a plain-text password stored in place of a hash", async () => {

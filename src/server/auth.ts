@@ -33,7 +33,6 @@ export interface AdminSession {
 export interface AdminStore {
   /** Returns the stored scrypt hash for `username`, or null. */
   getAdminPasswordHash(username: string): Promise<string | null>;
-  countAdmins(): Promise<number>;
   saveAdminCredentials(username: string, password: string): Promise<boolean>;
 }
 
@@ -75,12 +74,6 @@ export function createAdminAuth({
     if (store) {
       const passwordHash = await store.getAdminPasswordHash(username);
       if (passwordHash && verifyPassword(password, passwordHash)) return true;
-
-      // First sign-in on an empty admin table bootstraps the first account.
-      if (!passwordHash && (await store.countAdmins()) === 0) {
-        await store.saveAdminCredentials(username, password);
-        return true;
-      }
     }
 
     return envCredentialsLoaded && safeEqual(username, envUser) && safeEqual(password, envPassword);

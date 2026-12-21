@@ -115,12 +115,6 @@ export function createStore(config: ServerConfig["supabase"]): Store | null {
       return String(data.password_hash);
     },
 
-    async countAdmins() {
-      const { count, error } = await supabase.from(adminTable).select("admin_user", { count: "exact", head: true });
-      if (error) return 0;
-      return count || 0;
-    },
-
     async saveAdminCredentials(username, password) {
       if (!username || !password) return false;
       const { error } = await supabase
