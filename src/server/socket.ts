@@ -106,7 +106,7 @@ export function registerSocketHandlers(ctx: AppContext): void {
       const failure = await verifyPasscodeFor(socket, group, passcode);
       if (failure) return reply({ ...failure });
 
-      return reply({ ok: true, ticket: tickets.sign(group.id) });
+      return reply({ ok: true });
     });
 
     socket.on("presence:join", async (payload: Payload, respond: unknown) => {
