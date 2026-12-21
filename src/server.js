@@ -19,13 +19,35 @@ const port = Number(process.env.PORT || 4005);
 const clientOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
 const corsOrigin = clientOrigin === "*" ? true : clientOrigin;
 
-const envAdminUser = process.env.ADMIN_USER;
-const envAdminPassword = process.env.ADMIN_PASSWORD;
+const isProduction = process.env.NODE_ENV === "production";
+
+const REQUIRED_SECRETS = ["ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_TOKEN_SECRET"];
+const missingSecrets = REQUIRED_SECRETS.filter((key) => !process.env[key]);
+
+if (isProduction && missingSecrets.length > 0) {
+  console.error(
+    `FATAL: missing required environment variables: ${missingSecrets.join(", ")}. ` +
+      "Refusing to start in production without them."
+  );
+  process.exit(1);
+}
+
+const envAdminUser = process.env.ADMIN_USER || "";
+const envAdminPassword = process.env.ADMIN_PASSWORD || "";
 const envAdminCredentialsLoaded = Boolean(envAdminUser && envAdminPassword);
 
-const adminUser = envAdminUser || "admin";
-const adminPassword = envAdminPassword || "1234";
-const adminSecret = process.env.ADMIN_TOKEN_SECRET || "dev-secret-change-me";
+if (!envAdminCredentialsLoaded) {
+  console.warn("WARNING: ADMIN_USER / ADMIN_PASSWORD are not set. The env admin login is disabled.");
+}
+
+let adminSecret = process.env.ADMIN_TOKEN_SECRET || "";
+if (!adminSecret) {
+  adminSecret = crypto.randomBytes(32).toString("hex");
+  console.warn(
+    "WARNING: ADMIN_TOKEN_SECRET is not set. Using a random secret for this process only; " +
+      "admin sessions will not survive a restart."
+  );
+}
 const agoraAppId = process.env.AGORA_APP_ID || "";
 const agoraAppCertificate = process.env.AGORA_APP_CERTIFICATE || "";
 const agoraTokenExpireSeconds = Number(process.env.AGORA_TOKEN_EXPIRE_SECONDS);
@@ -275,24 +297,22 @@ async function getSupabaseAdminRow(username) {
 
   const { data, error } = await supabase
     .from(supabaseAdminTable)
-    .select("admin_user,admin_password,password_hash")
+    .select("admin_user,password_hash")
     .eq("admin_user", username)
     .maybeSingle();
 
   if (error) {
-    if (error.code !== "42703") {
-      console.error("Supabase admin lookup error:", error.message || error);
-    }
+    console.error("Supabase admin lookup error:", error.message || error);
     return null;
   }
 
-  if (!data?.admin_user || (!data.password_hash && !data.admin_password)) {
+  if (!data?.admin_user || !data.password_hash) {
     return null;
   }
 
   return {
     user: String(data.admin_user),
-    passwordHash: data.password_hash ? String(data.password_hash) : String(data.admin_password)
+    passwordHash: String(data.password_hash)
   };
 }
 
@@ -347,11 +367,22 @@ async function validateAdminLogin(username, password) {
     }
   }
 
-  if (envAdminCredentialsLoaded && username === envAdminUser && password === envAdminPassword) {
+  if (
+    envAdminCredentialsLoaded &&
+    safeEqual(username, envAdminUser) &&
+    safeEqual(password, envAdminPassword)
+  ) {
     return true;
   }
 
   return false;
+}
+
+/** Constant-time string comparison that does not leak length via early exit. */
+function safeEqual(a, b) {
+  const left = crypto.createHash("sha256").update(String(a)).digest();
+  const right = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(left, right);
 }
 
 async function deleteGroupRecord(groupId) {
