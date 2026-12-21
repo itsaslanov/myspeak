@@ -166,7 +166,8 @@ function normalizeClientId(clientId) {
   return raw.slice(0, 8);
 }
 
-function createGroup({ name, maxUsers, passcode }) {
+/** `passcodeHash` must already be hashed (see preparePasscode) or "". */
+function createGroup({ name, maxUsers, passcodeHash }) {
   const id = createId("grp");
   const maxOrder = Array.from(groups.values()).reduce((max, g) => Math.max(max, g.order || 0), 0);
   const group = {
@@ -174,7 +175,7 @@ function createGroup({ name, maxUsers, passcode }) {
     name: normalizeGroupName(name),
     channelName: createChannelName(name),
     maxUsers: Math.min(Math.max(Number(maxUsers) || 30, 2), 200),
-    passcode: normalizePasscode(passcode),
+    passcode: passcodeHash || "",
     createdAt: new Date().toISOString(),
     order: maxOrder + 1,
     participants: new Map()
@@ -717,6 +718,82 @@ function socketClientIp(socket) {
   return addresses[Math.min(trustProxyHops, addresses.length - 1)];
 }
 
+/*
+ * Room passcodes are stored as "scrypt$<salt hex>$<key hex>". Values that do
+ * not match that shape are legacy plain text (at most 20 characters, so they
+ * can never be mistaken for a hash) and are re-hashed on the next successful
+ * verify or the next time an admin sets the passcode.
+ */
+const PASSCODE_HASH_PATTERN = /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{64}$/;
+const PASSCODE_KEY_LENGTH = 32;
+
+function scryptAsync(secret, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(secret, salt, PASSCODE_KEY_LENGTH, (error, key) => (error ? reject(error) : resolve(key)));
+  });
+}
+
+function isHashedPasscode(stored) {
+  return typeof stored === "string" && PASSCODE_HASH_PATTERN.test(stored);
+}
+
+async function hashPasscode(passcode) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const key = await scryptAsync(String(passcode), salt);
+  return `scrypt$${salt}$${key.toString("hex")}`;
+}
+
+/** Returns { ok, needsRehash }. Comparison is constant-time in both formats. */
+async function verifyPasscode(passcode, stored) {
+  if (!stored) return { ok: false, needsRehash: false };
+
+  if (isHashedPasscode(stored)) {
+    const [, salt, keyHex] = stored.split("$");
+    const derived = await scryptAsync(String(passcode), salt);
+    return { ok: crypto.timingSafeEqual(derived, Buffer.from(keyHex, "hex")), needsRehash: false };
+  }
+
+  const ok = safeEqual(passcode, stored);
+  return { ok, needsRehash: ok };
+}
+
+/** Normalises and hashes an admin-supplied passcode; "" means no passcode. */
+async function preparePasscode(passcode) {
+  const normalized = normalizePasscode(passcode);
+  return normalized ? hashPasscode(normalized) : "";
+}
+
+/**
+ * Verifies a passcode for a socket, applying the wrong-passcode rate limit and
+ * migrating a legacy plain-text value. Returns null on success, otherwise the
+ * reply to send.
+ */
+async function checkGroupPasscode(socket, group, passcode) {
+  if (!group.passcode) return null;
+
+  const ip = socketClientIp(socket);
+  const limit = passcodeLimiter.check(ip);
+  if (!limit.allowed) return passcodeLimitReply(limit);
+
+  const stored = group.passcode;
+  const result = await verifyPasscode(passcode, stored);
+  if (!result.ok) {
+    passcodeLimiter.hit(ip);
+    return { ok: false, error: "Wrong passcode." };
+  }
+
+  if (result.needsRehash) {
+    const hashed = await hashPasscode(stored);
+    // Skip if an admin changed the passcode while we were hashing.
+    if (group.passcode === stored) {
+      group.passcode = hashed;
+      await updateGroupRecord(group.id, { passcode: hashed });
+    }
+  }
+
+  return null;
+}
+
 function passcodeLimitReply(result) {
   return {
     ok: false,
@@ -887,7 +964,7 @@ app.post("/api/groups", requireAdmin, async (req, res) => {
   const group = createGroup({
     name,
     maxUsers: req.body?.maxUsers,
-    passcode: req.body?.passcode
+    passcodeHash: await preparePasscode(req.body?.passcode)
   });
 
   await persistGroup(group);
@@ -946,9 +1023,8 @@ app.patch("/api/groups/:id", requireAdmin, async (req, res) => {
   }
 
   if (req.body?.passcode !== undefined) {
-    const passcode = normalizePasscode(req.body.passcode);
+    const passcode = await preparePasscode(req.body.passcode);
     group.passcode = passcode;
-    updates.passcode = passcode;
     supabaseUpdates.passcode = passcode;
   }
 
@@ -1050,7 +1126,7 @@ app.post(
 io.on("connection", (socket) => {
   socket.emit("groups:update", serializeGroups());
 
-  socket.on("group:verify-passcode", (payload, respond) => {
+  socket.on("group:verify-passcode", async (payload, respond) => {
     const reply = typeof respond === "function" ? respond : () => {};
     const group = groups.get(String(payload?.groupId || ""));
     const passcode = String(payload?.passcode || "");
@@ -1059,20 +1135,13 @@ io.on("connection", (socket) => {
       return reply({ ok: false, error: "Group not found." });
     }
 
-    if (group.passcode) {
-      const ip = socketClientIp(socket);
-      const limit = passcodeLimiter.check(ip);
-      if (!limit.allowed) return reply(passcodeLimitReply(limit));
-      if (passcode !== group.passcode) {
-        passcodeLimiter.hit(ip);
-        return reply({ ok: false, error: "Wrong passcode." });
-      }
-    }
+    const failure = await checkGroupPasscode(socket, group, passcode);
+    if (failure) return reply(failure);
 
     return reply({ ok: true, ticket: signJoinTicket(group.id) });
   });
 
-  socket.on("presence:join", (payload, respond) => {
+  socket.on("presence:join", async (payload, respond) => {
     const reply = typeof respond === "function" ? respond : () => {};
     const group = groups.get(String(payload?.groupId || ""));
     const displayName = String(payload?.displayName || "").trim().slice(0, 32);
@@ -1092,15 +1161,14 @@ io.on("connection", (socket) => {
       return reply({ ok: false, error: "Please enter your name first." });
     }
 
-    if (group.passcode) {
-      const ip = socketClientIp(socket);
-      const limit = passcodeLimiter.check(ip);
-      if (!limit.allowed) return reply(passcodeLimitReply(limit));
-      if (passcode !== group.passcode) {
-        passcodeLimiter.hit(ip);
-        return reply({ ok: false, error: "Wrong passcode." });
-      }
+    const failure = await checkGroupPasscode(socket, group, passcode);
+    if (failure) return reply(failure);
+    // The room may have been deleted, or this socket disconnected, while the
+    // passcode was being hashed.
+    if (groups.get(group.id) !== group) {
+      return reply({ ok: false, error: "Group not found." });
     }
+    if (socket.disconnected) return;
 
     // One person, one seat. A user who opens the room link in a second tab (or
     // whose old socket is still lingering after a reload/reconnect) must not
