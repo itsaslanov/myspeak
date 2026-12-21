@@ -5,6 +5,7 @@ import path from "node:path";
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
+import helmet from "helmet";
 import { Server } from "socket.io";
 import { createClient } from "@supabase/supabase-js";
 import agoraToken from "agora-token";
@@ -16,10 +17,39 @@ const { RtcRole, RtcTokenBuilder } = agoraToken;
 const app = express();
 const server = http.createServer(app);
 const port = Number(process.env.PORT || 4005);
-const clientOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
-const corsOrigin = clientOrigin === "*" ? true : clientOrigin;
-
 const isProduction = process.env.NODE_ENV === "production";
+
+/**
+ * CLIENT_ORIGIN is a comma-separated list of frontend origins allowed by CORS
+ * and Socket.IO. "*" is honoured only outside production.
+ */
+const allowedOrigins = String(process.env.CLIENT_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+let corsOrigin = allowedOrigins;
+if (allowedOrigins.includes("*")) {
+  if (isProduction) {
+    console.warn(
+      "WARNING: CLIENT_ORIGIN='*' is ignored in production. Set it to your frontend URL(s); " +
+        "cross-origin requests from other origins are refused."
+    );
+    corsOrigin = allowedOrigins.filter((origin) => origin !== "*");
+  } else {
+    corsOrigin = true;
+  }
+}
+
+/**
+ * Number of reverse proxies in front of the server (Railway, Render, nginx...).
+ * Needed so rate limits key on the real client IP, not the proxy's. Defaults
+ * to 1 in production and 0 otherwise.
+ */
+const trustProxyEnv = Number.parseInt(process.env.TRUST_PROXY ?? "", 10);
+const trustProxyHops = Number.isInteger(trustProxyEnv) && trustProxyEnv >= 0
+  ? trustProxyEnv
+  : isProduction ? 1 : 0;
 
 const REQUIRED_SECRETS = ["ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_TOKEN_SECRET"];
 const missingSecrets = REQUIRED_SECRETS.filter((key) => !process.env[key]);
@@ -74,6 +104,17 @@ const groups = new Map();
 const sockets = new Map();
 const chatMessages = new Map();
 
+app.set("trust proxy", trustProxyHops);
+app.use(
+  helmet({
+    // The SPA loads Agora (many regional hosts), Google Fonts and the Buy Me a
+    // Coffee widget; a CSP would need an allow-list maintained alongside them.
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" }
+  })
+);
 app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use(express.json({ limit: "64kb" }));
 
@@ -655,6 +696,35 @@ function rateLimit(limiter, message) {
 }
 
 const agoraTokenLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
+const adminLoginLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10 });
+// Counts wrong passcodes only, per client IP across all rooms.
+const passcodeLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 10 });
+
+/**
+ * Client IP for a Socket.IO connection, resolved the same way Express resolves
+ * req.ip with a numeric "trust proxy" setting.
+ */
+function socketClientIp(socket) {
+  const request = socket.request;
+  const remote = request?.socket?.remoteAddress || socket.handshake?.address || "unknown";
+  if (!trustProxyHops) return remote;
+  const forwarded = String(request?.headers?.["x-forwarded-for"] || "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .reverse();
+  const addresses = [remote, ...forwarded];
+  return addresses[Math.min(trustProxyHops, addresses.length - 1)];
+}
+
+function passcodeLimitReply(result) {
+  return {
+    ok: false,
+    status: 429,
+    error: `Too many wrong passcodes. Try again in ${result.retryAfterSec}s.`,
+    retryAfter: result.retryAfterSec
+  };
+}
 
 function requireAdmin(req, res, next) {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, "");
@@ -760,7 +830,7 @@ app.get("/api/groups", (_req, res) => {
   res.json({ groups: serializeGroups() });
 });
 
-app.post("/api/admin/login", async (req, res) => {
+async function adminLogin(req, res) {
   const username = String(req.body?.username || "").trim();
   const password = String(req.body?.password || "");
 
@@ -769,11 +839,19 @@ app.post("/api/admin/login", async (req, res) => {
     return res.status(401).json({ error: "Wrong admin username or password." });
   }
 
+  adminLoginLimiter.reset(req.ip || "unknown");
+
   res.json({
     token: signAdminSession(username),
     admin: { username }
   });
-});
+}
+
+app.post(
+  "/api/admin/login",
+  rateLimit(adminLoginLimiter, "Too many sign-in attempts. Try again later."),
+  adminLogin
+);
 
 app.get("/api/admin/me", requireAdmin, (req, res) => {
   res.json({ admin: { username: req.admin.sub } });
@@ -981,8 +1059,14 @@ io.on("connection", (socket) => {
       return reply({ ok: false, error: "Group not found." });
     }
 
-    if (group.passcode && passcode !== group.passcode) {
-      return reply({ ok: false, error: "Wrong passcode." });
+    if (group.passcode) {
+      const ip = socketClientIp(socket);
+      const limit = passcodeLimiter.check(ip);
+      if (!limit.allowed) return reply(passcodeLimitReply(limit));
+      if (passcode !== group.passcode) {
+        passcodeLimiter.hit(ip);
+        return reply({ ok: false, error: "Wrong passcode." });
+      }
     }
 
     return reply({ ok: true, ticket: signJoinTicket(group.id) });
@@ -1008,8 +1092,14 @@ io.on("connection", (socket) => {
       return reply({ ok: false, error: "Please enter your name first." });
     }
 
-    if (group.passcode && passcode !== group.passcode) {
-      return reply({ ok: false, error: "Wrong passcode." });
+    if (group.passcode) {
+      const ip = socketClientIp(socket);
+      const limit = passcodeLimiter.check(ip);
+      if (!limit.allowed) return reply(passcodeLimitReply(limit));
+      if (passcode !== group.passcode) {
+        passcodeLimiter.hit(ip);
+        return reply({ ok: false, error: "Wrong passcode." });
+      }
     }
 
     // One person, one seat. A user who opens the room link in a second tab (or
