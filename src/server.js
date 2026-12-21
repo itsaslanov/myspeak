@@ -539,6 +539,123 @@ function verifyAdminSession(token) {
   }
 }
 
+/*
+ * Join tickets prove that the holder passed the passcode check for one group.
+ * They are short-lived, HMAC-signed with a key derived from the admin secret,
+ * and optionally bound to the Agora uid the caller will use.
+ */
+const JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
+const joinTicketKey = crypto.createHmac("sha256", adminSecret).update("myspeak:join-ticket").digest();
+
+function signJoinTicket(groupId, uid) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      gid: String(groupId),
+      uid: Number.isInteger(uid) ? uid : null,
+      exp: Date.now() + JOIN_TICKET_TTL_MS
+    })
+  ).toString("base64url");
+  const signature = crypto.createHmac("sha256", joinTicketKey).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function verifyJoinTicket(ticket, groupId, uid) {
+  if (typeof ticket !== "string" || !ticket.includes(".")) {
+    return false;
+  }
+
+  const [payload, signature] = ticket.split(".");
+  const expected = crypto.createHmac("sha256", joinTicketKey).update(payload).digest("base64url");
+  const signatureBuffer = Buffer.from(signature || "");
+  const expectedBuffer = Buffer.from(expected);
+  if (
+    signatureBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
+  ) {
+    return false;
+  }
+
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (claims.gid !== String(groupId)) return false;
+    if (typeof claims.exp !== "number" || Date.now() > claims.exp) return false;
+    if (claims.uid !== null && claims.uid !== uid) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Agora uids are unsigned 32-bit integers; 0 means "assign one for me". */
+function parseAgoraUid(value) {
+  const uid = Number(value);
+  return Number.isInteger(uid) && uid >= 1 && uid <= 0xffffffff ? uid : null;
+}
+
+/**
+ * Fixed-window in-memory rate limiter. Each key gets `max` hits per
+ * `windowMs`; expired windows are swept periodically.
+ */
+function createRateLimiter({ windowMs, max }) {
+  const windows = new Map();
+
+  const sweeper = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of windows) {
+      if (entry.resetAt <= now) windows.delete(key);
+    }
+  }, Math.max(windowMs, 60_000));
+  sweeper.unref?.();
+
+  function current(key, now) {
+    let entry = windows.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      windows.set(key, entry);
+    }
+    return entry;
+  }
+
+  function status(entry, now) {
+    return {
+      allowed: entry.count <= max,
+      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000))
+    };
+  }
+
+  return {
+    /** Records one hit and reports whether it is within the limit. */
+    hit(key) {
+      const now = Date.now();
+      const entry = current(key, now);
+      entry.count += 1;
+      return status(entry, now);
+    },
+    /** Reports whether the next hit would be allowed, without recording it. */
+    check(key) {
+      const now = Date.now();
+      const entry = current(key, now);
+      return { ...status(entry, now), allowed: entry.count < max };
+    },
+    reset(key) {
+      windows.delete(key);
+    }
+  };
+}
+
+function rateLimit(limiter, message) {
+  return (req, res, next) => {
+    const result = limiter.hit(req.ip || "unknown");
+    if (!result.allowed) {
+      res.set("Retry-After", String(result.retryAfterSec));
+      return res.status(429).json({ error: message, retryAfter: result.retryAfterSec });
+    }
+    return next();
+  };
+}
+
+const agoraTokenLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
+
 function requireAdmin(req, res, next) {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, "");
   const session = verifyAdminSession(token);
@@ -796,22 +913,33 @@ app.put("/api/groups/reorder", requireAdmin, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.post("/api/agora/token", (req, res) => {
-  const group = req.body?.groupId ? groups.get(String(req.body.groupId)) : null;
-  const channelName = group?.channelName || String(req.body?.channelName || "").trim();
-  const requestedUid = Number(req.body?.uid);
-  const uid =
-    Number.isInteger(requestedUid) && requestedUid > 0
-      ? requestedUid
-      : Math.floor(100000 + Math.random() * 900000000);
-
+function issueAgoraToken(req, res) {
   if (!agoraAppId) {
     return res.status(400).json({ error: "AGORA_APP_ID is not configured on the server." });
   }
 
-  if (!channelName) {
-    return res.status(400).json({ error: "Agora channel name is required." });
+  // Tokens are only ever issued for the channel of an existing group; the
+  // caller cannot choose an arbitrary channel.
+  const group = req.body?.groupId ? groups.get(String(req.body.groupId)) : null;
+  if (!group) {
+    return res.status(404).json({ error: "Group not found." });
   }
+
+  const requestedChannel = req.body?.channelName;
+  if (requestedChannel !== undefined && String(requestedChannel) !== group.channelName) {
+    return res.status(400).json({ error: "Channel does not belong to this group." });
+  }
+
+  const uid = parseAgoraUid(req.body?.uid);
+  if (uid === null) {
+    return res.status(400).json({ error: "A valid uid (1 to 4294967295) is required." });
+  }
+
+  if (group.passcode && !verifyJoinTicket(req.body?.ticket, group.id, uid)) {
+    return res.status(403).json({ error: "Join this room with its passcode first." });
+  }
+
+  const channelName = group.channelName;
 
   const token = agoraAppCertificate
     ? RtcTokenBuilder.buildTokenWithUid(
@@ -833,7 +961,13 @@ app.post("/api/agora/token", (req, res) => {
     expiresIn: token ? safeAgoraTokenExpireSeconds : null,
     tokenRequired: Boolean(agoraAppCertificate)
   });
-});
+}
+
+app.post(
+  "/api/agora/token",
+  rateLimit(agoraTokenLimiter, "Too many voice token requests. Try again shortly."),
+  issueAgoraToken
+);
 
 io.on("connection", (socket) => {
   socket.emit("groups:update", serializeGroups());
@@ -851,7 +985,7 @@ io.on("connection", (socket) => {
       return reply({ ok: false, error: "Wrong passcode." });
     }
 
-    return reply({ ok: true });
+    return reply({ ok: true, ticket: signJoinTicket(group.id) });
   });
 
   socket.on("presence:join", (payload, respond) => {
@@ -935,7 +1069,9 @@ io.on("connection", (socket) => {
       io.to(group.id).emit("chat:message", joinMsg);
     }
 
-    return reply({ ok: true, group: serialized });
+    // Proof for /api/agora/token that this caller passed the passcode check.
+    const joinTicket = signJoinTicket(group.id, parseAgoraUid(uid) ?? undefined);
+    return reply({ ok: true, group: serialized, joinTicket });
   });
 
   socket.on("presence:leave", (_payload, respond) => {

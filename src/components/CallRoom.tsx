@@ -5,7 +5,7 @@ import type { LucideIcon } from "lucide-react";
 import { request, getAdminToken, getClientId } from "../lib/api";
 import { useVoiceAnnounce } from "../hooks/useVoiceAnnounce";
 import { Link } from "react-router-dom";
-import type { Group, Participant, ChatMessage, Config, AgoraTokenResponse } from "../types";
+import type { Group, Participant, ChatMessage, Config, AgoraTokenResponse, PresenceJoinReply } from "../types";
 import type { Socket } from "socket.io-client";
 import MySpeakLogo from "./MySpeakLogo";
 import VoiceWaveform from "./VoiceWaveform";
@@ -417,15 +417,15 @@ export default function CallRoom({ group, displayName, avatar, socket, config, p
       }
     }
 
-    function joinPresence(): Promise<{ ok: boolean; error?: string; group?: Group }> {
+    function joinPresence(): Promise<PresenceJoinReply> {
       if (!socket) {
         return Promise.resolve({ ok: false, error: "Presence server is not ready." });
       }
-      return new Promise<{ ok: boolean; error?: string; group?: Group }>((resolve) => {
+      return new Promise<PresenceJoinReply>((resolve) => {
         const timer = window.setTimeout(
           () => resolve({ ok: false, error: "Could not reach the presence server." }), 5000
         );
-        socket.emit("presence:join", { groupId: group.id, displayName, uid, passcode, adminToken: getAdminToken(), avatar, clientId: getClientId() }, (reply: { ok: boolean; error?: string; group?: Group }) => {
+        socket.emit("presence:join", { groupId: group.id, displayName, uid, passcode, adminToken: getAdminToken(), avatar, clientId: getClientId() }, (reply: PresenceJoinReply) => {
           window.clearTimeout(timer);
           resolve(reply);
         });
@@ -477,7 +477,7 @@ export default function CallRoom({ group, displayName, avatar, socket, config, p
         setStatus("Starting voice");
         const tokenResponse = await request<AgoraTokenResponse>("/api/agora/token", {
           method: "POST",
-          body: { groupId: group.id, uid }
+          body: { groupId: group.id, uid, ticket: presence.joinTicket }
         });
         if (disposed) return;
         const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });

@@ -45,6 +45,14 @@ export interface AgoraTokenResponse {
   tokenRequired: boolean;
 }
 
+export interface PresenceJoinReply {
+  ok: boolean;
+  error?: string;
+  group?: Group;
+  /** Short-lived proof of passing the passcode check, sent to /api/agora/token. */
+  joinTicket?: string;
+}
+
 export interface RequestOptions {
   method?: string;
   body?: Record<string, unknown>;
