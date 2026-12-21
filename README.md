@@ -24,9 +24,8 @@ MySpeak is a lightweight, TeamSpeak-style voice chat app. There are no accounts 
 
 **Voice**
 - Real-time voice rooms powered by the [Agora Web SDK](https://www.agora.io/)
-- Live speaking indicators, mute state, and per-user connection status ("Connecting…", "Connection failed", "No connection")
-- Automatic fallback to Agora Cloud Proxy (TLS 443) on networks that block UDP
-- Server-issued Agora tokens that renew automatically, so long calls don't drop
+- Live speaking indicators, mute state, and per-user voice status ("LIVE", "Muted", "No connection")
+- Server-issued Agora tokens (when `AGORA_APP_CERTIFICATE` is set), valid for `AGORA_TOKEN_EXPIRE_SECONDS`
 - Mic volume control and join/leave sound chimes
 
 **Rooms and chat**
@@ -34,22 +33,30 @@ MySpeak is a lightweight, TeamSpeak-style voice chat app. There are no accounts 
 - Optional room passcodes and per-room user limits
 - Text chat with typing indicators and persistent history (Supabase)
 - One session per browser: opening a room in a second tab takes over the first instead of joining twice
-- Memoji avatars and rename while in a room
+- Memoji avatars; change your name and avatar from the home page
 
 **Admin** (`/admin`)
-- Create, rename, reorder, and delete rooms
+- Create, rename, reorder (drag and drop), and delete rooms
 - Set passcodes and user limits
-- Kick users and clear chat history
+- Clear a room's chat history from inside the room
+
+**Security**
+- The server refuses to start in production without its admin secrets; there are no default credentials
+- Admin passwords and room passcodes are stored as scrypt hashes and compared in constant time (old plain-text passcodes are re-hashed on the next successful entry or change)
+- Agora tokens are only issued for existing rooms, and for passcode rooms only with a short-lived signed join ticket from a successful passcode check
+- In-memory rate limits on admin sign-in, passcode attempts, and token requests (HTTP 429 with `Retry-After`)
+- Security headers via Helmet and a CORS allow-list from `CLIENT_ORIGIN`
 
 ## Tech stack
 
 | Layer | Tech |
 | --- | --- |
-| Frontend | React 18, TypeScript, Vite, Tailwind CSS, React Router |
-| Realtime | Socket.IO (presence, chat, mute and connection state) |
-| Voice | Agora RTC Web SDK + `agora-token` on the server |
-| Backend | Node.js 22, Express |
-| Data | Supabase (rooms, chat history, admin accounts) |
+| Frontend | React 18, TypeScript, Vite 6, Tailwind CSS 3, React Router 7 |
+| Realtime | Socket.IO 4 (presence, chat, mute state, passcode checks) |
+| Voice | Agora RTC Web SDK (`agora-rtc-sdk-ng`) + `agora-token` on the server |
+| Backend | Node.js 22, Express 4, Helmet, TypeScript (compiled to `dist-server/` for production) |
+| Data | Supabase (rooms, chat history, admin accounts), optional |
+| Tooling | TypeScript 7, Vitest, oxlint, GitHub Actions |
 
 ## How it works
 
@@ -65,7 +72,7 @@ The Express server handles presence, chat, and admin actions, and signs Agora to
 
 ## Getting started
 
-**Requirements:** Node.js 22+, an [Agora](https://console.agora.io/) project, and optionally a [Supabase](https://supabase.com/) project.
+**Requirements:** Node.js 22.18+ for development (the dev server runs the TypeScript server source directly; production runs the compiled JavaScript on any Node 22), an [Agora](https://console.agora.io/) project, and optionally a [Supabase](https://supabase.com/) project.
 
 ```bash
 git clone https://github.com/itsaslanov/MySpeak.git
@@ -81,34 +88,44 @@ npm run dev
 
 ### Environment variables
 
-See [`.env.example`](.env.example) for the full list. The important ones:
+See [`.env.example`](.env.example) for a template.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `AGORA_APP_ID` | yes | Agora project App ID |
-| `AGORA_APP_CERTIFICATE` | recommended | Enables secure, server-signed tokens |
-| `ADMIN_TOKEN_SECRET` | yes (production) | Signs admin sessions. Use a long random string |
-| `CLIENT_ORIGIN` | yes (production) | Your frontend URL, for CORS |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | optional | Persist rooms, chat, and admin accounts |
+| `ADMIN_USER`, `ADMIN_PASSWORD` | **yes in production** | Admin sign-in. Without them in development, the env admin login is disabled |
+| `ADMIN_TOKEN_SECRET` | **yes in production** | Signs admin sessions and room join tickets. Use a long random string. In development a random one is generated per run (sessions end on restart) |
+| `AGORA_APP_ID` | yes, for voice | Agora project App ID |
+| `AGORA_APP_CERTIFICATE` | recommended | Enables server-signed tokens |
+| `AGORA_TOKEN_EXPIRE_SECONDS` | optional | Token lifetime, default `3600` |
+| `CLIENT_ORIGIN` | yes, if the frontend is on another origin | Comma-separated allowed origins for CORS and Socket.IO. Default `http://localhost:5173`. `*` only works outside production |
+| `TRUST_PROXY` | optional | Number of reverse proxies in front of the server, so rate limits see real client IPs. Default `1` in production, `0` otherwise |
+| `PORT` | optional | API port, default `4005` (Vite's dev proxy reads it too) |
+| `NODE_ENV` | in production | Set to `production` to turn on the startup secret checks above |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | optional | Persist rooms, chat, and admin accounts (`SUPABASE_SECRET_KEY` is accepted in place of the service role key) |
+| `SUPABASE_TABLE`, `SUPABASE_CHAT_TABLE`, `SUPABASE_ADMIN_TABLE` | optional | Table names, default `MySpeak`, `MySpeakChat`, `admin_auth` |
 | `VITE_API_BASE`, `VITE_SOCKET_URL` | optional | Only when the frontend is hosted separately from the API |
 
-Without Supabase, rooms are kept in memory and are cleared when the server restarts.
+Without Supabase, rooms are kept in memory and are cleared when the server restarts. Admin accounts stored in Supabase must have a scrypt `password_hash`; plain-text passwords are not accepted.
 
 ### Agora setup notes
 - If `AGORA_APP_CERTIFICATE` is empty, the server returns `token: null`. That only works if your Agora project allows testing without tokens.
-- To use the UDP-blocked-network fallback, enable **Cloud Proxy** for your project in the Agora Console.
 
 ## Scripts
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | API (with `--watch`) and Vite dev server together |
-| `npm run build` | Production build of the frontend into `dist/` |
-| `npm start` | Start the Express server. It also serves `dist/` if it exists |
+| `npm run dev` | API (`node --watch` on the TypeScript source) and Vite dev server together |
+| `npm run build` | Frontend into `dist/` and the server into `dist-server/` |
+| `npm start` | Start the compiled server. It also serves `dist/` if it exists |
+| `npm test` | Unit tests (Vitest) |
+| `npm run lint` | Lint with oxlint |
+| `npm run typecheck` | `tsc --noEmit` |
+
+CI (`.github/workflows/ci.yml`) runs lint, typecheck, tests and the build on every push to `main` and every pull request.
 
 ## Deployment
 
-Build with `npm run build`, then run `npm start`. The Express server serves the API, Socket.IO, and the built frontend from a single process, so any Node host works (Render, Railway, Fly.io, a VPS, and so on).
+Build with `npm run build`, then run `npm start` with `NODE_ENV=production` and the required variables set. The server serves the API, Socket.IO, and the built frontend from a single process, so any Node 22 host works (Render, Railway, Fly.io, a VPS, and so on). `Procfile` and `railway.toml` start `node dist-server/index.js`.
 
 You can also host the frontend separately as a static site (a `netlify.toml` is included). In that case, set `VITE_API_BASE` and `VITE_SOCKET_URL` to your API's URL at build time.
 
@@ -116,12 +133,26 @@ You can also host the frontend separately as a static site (a `netlify.toml` is 
 
 ```
 src/
-  server.js            Express + Socket.IO server, Agora token endpoint
+  server/              Express + Socket.IO server (TypeScript)
+    index.ts           Entry point: env, store, startup
+    app.ts             Express app, Helmet, CORS, Socket.IO wiring
+    config.ts          Environment parsing; fails closed in production
+    auth.ts            Admin passwords and sessions
+    passcode.ts        Room passcode hashing, verification, migration
+    joinTicket.ts      Signed tickets proving a passed passcode check
+    agora.ts           Agora token issuing
+    rateLimit.ts       In-memory rate limiter
+    routes.ts          HTTP API
+    socket.ts          Socket.IO handlers (presence, chat, admin actions)
+    groups.ts          In-memory room state
+    store.ts           Supabase persistence
+    *.test.ts          Unit tests
   components/          React pages and UI (CallRoom, HomePage, AdminPage, ...)
-  hooks/               useVoiceAnnounce (join/leave chimes)
+    callroom/          CallRoom pieces (header, voice stage, dock, chat panel)
+  hooks/               useCallSession (presence + Agora), useRoomChat, useVoiceAnnounce, ...
   lib/
     api.ts             HTTP helper and local session storage
-    voice.ts           Agora token fetch, join with cloud-proxy fallback, diagnostics
+    avatar.ts          Memoji avatar helpers
 public/                Logo and memoji avatars
 ```
 

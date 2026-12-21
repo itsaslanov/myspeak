@@ -6,6 +6,7 @@ on:
   pull_request:
 
 jobs:
+  # Job id and name are kept as "Test" so existing required status checks keep matching.
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -16,4 +17,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+      - name: Build (frontend and server)
+        run: npm run build

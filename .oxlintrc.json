@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "import"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "warn",
+    "react/react-in-jsx-scope": "off",
+    "react/exhaustive-effect-dependencies": "off",
+    "react/set-state-in-effect": "warn",
+    "react/refs": "warn",
+    "react/use-memo": "warn",
+    "react/purity": "warn",
+    "react/immutability": "warn",
+    "no-unused-vars": "warn",
+    "import/no-unassigned-import": "off"
+  },
+  "ignorePatterns": ["dist/**", "dist-server/**", "node_modules/**"]
+}
