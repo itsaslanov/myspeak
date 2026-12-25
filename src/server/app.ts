@@ -13,11 +13,19 @@ import { createRoomState, replaceGroups } from "./groups.ts";
 import { createJoinTickets } from "./joinTicket.ts";
 import { createRateLimiter } from "./rateLimit.ts";
 import { registerRoutes } from "./routes.ts";
+import { KNOCK_TTL_MS, SESSION_GRACE_MS, createRoomInvites } from "./roomAccess.ts";
 import { registerSocketHandlers } from "./socket.ts";
 import type { Store } from "./store.ts";
 
 /** Builds the Express app, HTTP server and Socket.IO server. Does not listen. */
-export function createMySpeakServer(config: ServerConfig, store: Store | null) {
+export function createMySpeakServer(
+  config: ServerConfig,
+  store: Store | null,
+  {
+    sessionGraceMs = SESSION_GRACE_MS,
+    knockTtlMs = KNOCK_TTL_MS,
+  }: { sessionGraceMs?: number; knockTtlMs?: number } = {}
+) {
   const app = express();
   const server = http.createServer(app);
 
@@ -51,10 +59,17 @@ export function createMySpeakServer(config: ServerConfig, store: Store | null) {
       store
     }),
     tickets: createJoinTickets(config.admin.tokenSecret),
+    invites: createRoomInvites(config.admin.tokenSecret),
+    sessionGraceMs,
+    sessionTimers: new Map(),
+    knockTtlMs,
     limiters: {
       agoraToken: createRateLimiter({ windowMs: 60_000, max: 30 }),
       adminLogin: createRateLimiter({ windowMs: 15 * 60_000, max: 10 }),
-      passcode: createRateLimiter({ windowMs: 10 * 60_000, max: 10 })
+      passcode: createRateLimiter({ windowMs: 10 * 60_000, max: 10 }),
+      roomCode: createRateLimiter({ windowMs: 10 * 60_000, max: 5 }),
+      invite: createRateLimiter({ windowMs: 60_000, max: 30 }),
+      knock: createRateLimiter({ windowMs: 10 * 60_000, max: 3 })
     }
   };
 
@@ -85,6 +100,8 @@ export function createMySpeakServer(config: ServerConfig, store: Store | null) {
 
   function close(): Promise<void> {
     Object.values(ctx.limiters).forEach((limiter) => limiter.dispose());
+    ctx.sessionTimers.forEach((timer) => clearTimeout(timer));
+    ctx.state.groups.forEach((group) => group.knocks?.forEach((knock) => clearTimeout(knock.timer)));
     io.close();
     return new Promise((resolve) => server.close(() => resolve()));
   }

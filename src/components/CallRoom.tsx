@@ -4,14 +4,17 @@ import { getAdminToken } from "../lib/api";
 import { useAutoDismiss } from "../hooks/useAutoDismiss";
 import { useCallSession } from "../hooks/useCallSession";
 import { useCallTimer } from "../hooks/useCallTimer";
+import { useInviteLink } from "../hooks/useInviteLink";
 import { useRoomChat } from "../hooks/useRoomChat";
 import type { Config, Group, Participant } from "../types";
 import SystemToast from "./SystemToast";
+import VoiceSettings from "./VoiceSettings";
 import ChatPanel from "./callroom/ChatPanel";
 import ControlDock from "./callroom/ControlDock";
+import KnockRequests from "./callroom/KnockRequests";
 import RoomHeader from "./callroom/RoomHeader";
 import VoiceStage from "./callroom/VoiceStage";
-import { voiceMetaFor, voiceStateFor } from "./callroom/voiceState";
+import { voiceStateFor } from "./callroom/voiceState";
 
 interface CallRoomProps {
   group: Group;
@@ -20,10 +23,16 @@ interface CallRoomProps {
   socket: Socket | null;
   config: Config;
   passcode: string;
+  /** Invite token from a shared link; stands in for the passcode. */
+  invite?: string;
+  /** Single-use pass from an approved knock. */
+  admission?: string;
+  /** The server refused the passcode, invite or pass. */
+  onAccessDenied: (message: string) => void;
   onLeave: () => void;
 }
 
-export default function CallRoom({ group, displayName, avatar, socket, config, passcode, onLeave }: CallRoomProps) {
+export default function CallRoom({ group, displayName, avatar, socket, config, passcode, invite = "", admission = "", onAccessDenied, onLeave }: CallRoomProps) {
   // Room-wide errors. `show` auto-dismisses so a transient warning never
   // lingers on screen; `set` is for messages that must stay up.
   const errorToast = useAutoDismiss();
@@ -36,6 +45,9 @@ export default function CallRoom({ group, displayName, avatar, socket, config, p
     socket,
     config,
     passcode,
+    invite,
+    admission,
+    onAccessDenied,
     onLeave,
     chat: chat.events,
     setError: errorToast.set,
@@ -43,15 +55,17 @@ export default function CallRoom({ group, displayName, avatar, socket, config, p
   });
   const callSeconds = useCallTimer(session.joining, session.status);
   const [showVolume, setShowVolume] = useState(false);
-  const [showMembers, setShowMembers] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const isAdmin = !!getAdminToken();
 
   const { uid, participants, micEnabled, micStatus, speakingMap } = session;
+  // Invites are only issued once the server has seated you in the room.
+  const inRoom = participants.some((p) => Number(p.uid) === uid);
+  const inviteLink = useInviteLink(socket, group, inRoom);
   const micActive = !error && !/error|denied|unavailable|failed/i.test(micStatus) && micEnabled;
   const micToggleDisabled = !session.hasAudioTrack || session.joining;
   const voiceEnabled = Boolean(config.agoraAppId);
-  const voiceMeta = voiceMetaFor(voiceEnabled);
   const stateFor = (p: Participant) =>
     voiceStateFor(p, {
       uid,
@@ -69,21 +83,13 @@ export default function CallRoom({ group, displayName, avatar, socket, config, p
         // If the composer has text, let it clear itself instead of closing the panel.
         if (el && document.activeElement === el && el.value) return;
         chat.setShowChat(false);
-        setShowMembers(false);
+        setShowSettings(false);
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [chat.showChat]);
 
-  /** Voice participation state, phrased the way a person would say it. */
-  const voiceStatusLine = (() => {
-    const speakers = participants.filter((p) => speakingMap[String(p.uid)]);
-    if (speakers.length === 1) return `${speakers[0].displayName} speaking`;
-    if (speakers.length > 1) return `${speakers.length} speaking`;
-    const n = participants.length;
-    return `${n} ${n === 1 ? "person" : "people"} in voice`;
-  })();
 
   return (
     <main className="relative flex h-dvh overflow-hidden bg-[#070709]">
@@ -97,45 +103,51 @@ export default function CallRoom({ group, displayName, avatar, socket, config, p
           className="absolute inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-50 px-3 md:px-4"
         />
       )}
+      {group.hasPasscode && (
+        <KnockRequests socket={socket} onChime={() => chat.sounds.testChime(chat.sounds.chimeId)} />
+      )}
+      {showSettings && (
+        <VoiceSettings
+          current={chat.sounds.chimeId}
+          onChange={chat.sounds.setChimeId}
+          onTest={chat.sounds.testChime}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
 
-      <div
-        onClick={() => setShowMembers(false)}
-        aria-hidden="true"
-        className={`fixed inset-0 z-30 bg-black/60 backdrop-blur-sm transition-opacity duration-300 md:hidden ${
-          showMembers ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
-      />
 
       <div className="flex min-h-0 flex-1 flex-col">
         <RoomHeader
           group={group}
-          voiceStatusLine={voiceStatusLine}
+          occupied={participants.length}
           status={session.status}
-          micActive={micActive}
+          networkQuality={session.networkQuality}
           callSeconds={callSeconds}
-          onShowMembers={() => setShowMembers(true)}
+          onBack={session.handleLeave}
+          onOpenSettings={() => setShowSettings(true)}
+          inviteLink={inviteLink}
         />
 
         {/* Main content: voice grid + chat panel */}
         <div className="flex min-h-0 flex-1">
           <div className="flex min-h-0 flex-1 flex-col">
             <VoiceStage
-              groupId={group.id}
               participants={participants}
+              maxUsers={group.maxUsers}
               uid={uid}
               displayName={displayName}
               avatar={avatar}
               isAdmin={isAdmin}
               speakingMap={speakingMap}
               stateFor={stateFor}
-              voiceMeta={voiceMeta}
-              micEnabled={micEnabled}
               micToggleDisabled={micToggleDisabled}
               onToggleMic={session.toggleMic}
+              inviteLink={inviteLink}
             />
             <ControlDock
               micEnabled={micEnabled}
               micActive={micActive}
+              speaking={!!speakingMap[String(uid)]}
               micToggleDisabled={micToggleDisabled}
               onToggleMic={session.toggleMic}
               showVolume={showVolume}

@@ -1,3 +1,5 @@
+import type { Admission, Knock, RoomSession } from "./roomAccess.ts";
+
 export interface Participant {
   socketId: string;
   uid: number;
@@ -20,6 +22,16 @@ export interface Group {
   createdAt: string;
   order: number;
   participants: Map<string, Participant>;
+  /** Live access session of a private room (generated code, invite epoch). In memory only. */
+  session?: RoomSession | null;
+  /** Last epoch handed out, so a new session never reuses an old one. */
+  sessionEpoch?: number;
+  /** Pending knock-to-join requests, by knock id. In memory only. */
+  knocks?: Map<string, Knock>;
+  /** Unused admission passes from approved knocks, by pass. */
+  admissions?: Map<string, Admission>;
+  /** IPs that were just denied, with when they may knock again. */
+  knockCooldowns?: Map<string, number>;
 }
 
 export interface ChatMessage {

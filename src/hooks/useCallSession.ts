@@ -20,6 +20,9 @@ interface CallSessionOptions {
   socket: Socket | null;
   config: Config;
   passcode: string;
+  invite?: string;
+  admission?: string;
+  onAccessDenied: (message: string) => void;
   onLeave: () => void;
   chat: RoomChatEvents;
   /** Sets the room-wide error message without auto-dismiss. */
@@ -40,6 +43,9 @@ export function useCallSession({
   socket,
   config,
   passcode,
+  invite = "",
+  admission = "",
+  onAccessDenied,
   onLeave,
   chat,
   setError,
@@ -60,6 +66,9 @@ export function useCallSession({
   // of them currently publish audio (user-published). Someone in the room who
   // never shows up here has no working voice connection.
   const [remoteVoice, setRemoteVoice] = useState<Record<string, { joined: boolean; audio: boolean }>>({});
+  // Agora's last-mile quality for this connection, 0 (unknown) to 6 (down):
+  // the worse of uplink and downlink, reported every ~2 s once joined.
+  const [networkQuality, setNetworkQuality] = useState(0);
 
   // Tell everyone else when your mic turns on/off. Do it over the socket so it
   // is visible even if Agora voice never connected.
@@ -85,6 +94,7 @@ export function useCallSession({
     audioTrackRef.current = null;
     setJoined(false);
     setRemoteVoice({});
+    setNetworkQuality(0);
   }
 
   useEffect(() => {
@@ -115,7 +125,7 @@ export function useCallSession({
         );
         socket.emit(
           "presence:join",
-          { groupId: group.id, displayName, uid, passcode, adminToken: getAdminToken(), avatar, clientId: getClientId() },
+          { groupId: group.id, displayName, uid, passcode, invite, admission, adminToken: getAdminToken(), avatar, clientId: getClientId() },
           (reply: PresenceJoinReply) => {
             window.clearTimeout(timer);
             resolve(reply);
@@ -135,6 +145,11 @@ export function useCallSession({
         setError("");
         setStatus("Connecting");
         const presence = await joinPresence();
+        if (disposed) return;
+        if (!presence.ok && presence.accessDenied) {
+          onAccessDenied(presence.error || "You need access to this room.");
+          return;
+        }
         if (!presence.ok) throw new Error(presence.error || "Could not join this room.");
         setParticipants(presence.group?.participants || []);
         chat.loadHistory();
@@ -175,6 +190,10 @@ export function useCallSession({
         });
         client.on("user-unpublished", (user, mediaType) => {
           if (mediaType === "audio") trackRemote(user.uid, { audio: false });
+        });
+        client.on("network-quality", (stats) => {
+          if (disposed) return;
+          setNetworkQuality(Math.max(stats.uplinkNetworkQuality, stats.downlinkNetworkQuality));
         });
         client.on("volume-indicator", (volumes: Array<{ uid: string | number; level: number }>) => {
           if (disposed) return;
@@ -294,6 +313,7 @@ export function useCallSession({
     micVolume,
     speakingMap,
     remoteVoice,
+    networkQuality,
     /** Read during render: whether a local mic track exists yet. */
     hasAudioTrack: Boolean(audioTrackRef.current),
     toggleMic,

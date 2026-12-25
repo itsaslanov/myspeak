@@ -5,6 +5,7 @@ import { serializeGroups } from "./groups.ts";
 import type { RoomState } from "./groups.ts";
 import type { JoinTickets } from "./joinTicket.ts";
 import type { RateLimiter } from "./rateLimit.ts";
+import type { RoomInvites } from "./roomAccess.ts";
 import type { Store } from "./store.ts";
 import type { ChatMessage } from "./types.ts";
 
@@ -13,6 +14,12 @@ export interface Limiters {
   adminLogin: RateLimiter;
   /** Counts wrong passcodes only, per client IP across all rooms. */
   passcode: RateLimiter;
+  /** Code generation for private rooms, per client IP. */
+  roomCode: RateLimiter;
+  /** Invite link creation, per socket. */
+  invite: RateLimiter;
+  /** Knock-to-join requests, per client IP and room. */
+  knock: RateLimiter;
 }
 
 /** Everything the HTTP routes and socket handlers share. */
@@ -23,6 +30,13 @@ export interface AppContext {
   io: Server;
   auth: AdminAuth;
   tickets: JoinTickets;
+  invites: RoomInvites;
+  /** How long an empty private room keeps its code and invites. */
+  sessionGraceMs: number;
+  /** Pending "room is empty, end its session" timers, by group id. */
+  sessionTimers: Map<string, ReturnType<typeof setTimeout>>;
+  /** How long a knock waits for an answer. */
+  knockTtlMs: number;
   limiters: Limiters;
 }
 

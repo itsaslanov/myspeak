@@ -14,6 +14,8 @@ export interface Group {
   channelName: string;
   maxUsers: number;
   hasPasscode: boolean;
+  /** A private room's code or invites are live (someone generated one or is inside). */
+  hasActiveCode?: boolean;
   createdAt: string;
   order: number;
   count: number;
@@ -48,6 +50,8 @@ export interface AgoraTokenResponse {
 export interface PresenceJoinReply {
   ok: boolean;
   error?: string;
+  /** Refused for lack of a valid passcode, invite or pass (not full, not missing). */
+  accessDenied?: boolean;
   group?: Group;
   /** Short-lived proof of passing the passcode check, sent to /api/agora/token. */
   joinTicket?: string;

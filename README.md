@@ -27,7 +27,9 @@ MySpeak is a lightweight, TeamSpeak-style voice chat app. There are no accounts 
 
 **Rooms and chat**
 - Live room list showing who is online right now
-- Optional room passcodes and per-room user limits
+- Private rooms: the first person in generates a one-time code, then shares a signed invite link from inside the room
+- Knock to join: ask the people inside a private room to let you in; anyone inside can admit or deny
+- Per-room user limits
 - Text chat with typing indicators and persistent history (Supabase)
 - One session per browser: opening a room in a second tab takes over the first instead of joining twice
 - Memoji avatars; change your name and avatar from the home page
@@ -41,7 +43,11 @@ MySpeak is a lightweight, TeamSpeak-style voice chat app. There are no accounts 
 - The server refuses to start in production without its admin secrets; there are no default credentials
 - Admin passwords and room passcodes are stored as scrypt hashes and compared in constant time (old plain-text passcodes are re-hashed on the next successful entry or change)
 - Agora tokens are only issued for existing rooms, and for passcode rooms only with a short-lived signed join ticket from a successful passcode check
-- In-memory rate limits on admin sign-in, passcode attempts, and token requests (HTTP 429 with `Retry-After`)
+- Private-room codes are 8 random characters (40 bits) from the server's crypto RNG, stored only as a hash, and can only be generated while the room is empty, so nobody can take over an occupied room
+- Invite links carry an HMAC-signed token (never the code) in the URL fragment, which browsers do not send to servers or in `Referer`; tokens expire after an hour and stop working as soon as the last person leaves (with a 20-second hold if their connection dropped, so a reload is safe)
+- Knocking never reveals the code: an admit issues a random single-use pass that expires in a minute. Knocks are rate-limited, capped per room, and a deny starts a two-minute cooldown
+- The admin-set passcode keeps working as a master code
+- In-memory rate limits on admin sign-in, passcode attempts, code generation, invites and token requests (HTTP 429 with `Retry-After`)
 - Security headers via Helmet and a CORS allow-list from `CLIENT_ORIGIN`
 
 ## Tech stack
@@ -137,6 +143,7 @@ src/
     auth.ts            Admin passwords and sessions
     passcode.ts        Room passcode hashing, verification, migration
     joinTicket.ts      Signed tickets proving a passed passcode check
+    roomAccess.ts      Private-room codes and signed invite links
     agora.ts           Agora token issuing
     rateLimit.ts       In-memory rate limiter
     routes.ts          HTTP API

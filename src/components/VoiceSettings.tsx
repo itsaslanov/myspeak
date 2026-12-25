@@ -1,5 +1,5 @@
 import { Volume2, X, Play } from "lucide-react";
-import { SOUND_LIST } from "../hooks/useVoiceAnnounce";
+import { SOUND_OPTIONS } from "../hooks/useVoiceAnnounce";
 
 interface Props {
   current: string;
@@ -33,7 +33,7 @@ export default function VoiceSettings({ current, onChange, onTest, onClose }: Pr
         <div className="space-y-3">
           <span className="text-xs font-medium text-zinc-500 block">Pick a sound and tap play to preview</span>
           <div className="max-h-80 overflow-y-auto space-y-1">
-            {SOUND_LIST.map((id) => (
+            {SOUND_OPTIONS.map(({ id, label, hint }) => (
               <div
                 key={id}
                 className={`flex items-center gap-2 rounded-xl px-3 py-2.5 transition cursor-pointer ${
@@ -43,8 +43,11 @@ export default function VoiceSettings({ current, onChange, onTest, onClose }: Pr
                 }`}
                 onClick={() => onChange(id)}
               >
-                <span className={`flex-1 text-xs font-medium capitalize ${current === id ? "text-accent" : "text-zinc-300"}`}>
-                  {id}
+                <span className="min-w-0 flex-1">
+                  <span className={`block text-xs font-medium ${current === id ? "text-accent" : "text-zinc-300"}`}>
+                    {label}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-zinc-600">{hint}</span>
                 </span>
                 <span className={`text-[10px] ${current === id ? "text-accent/60" : "text-zinc-600"}`}>
                   {current === id ? "Active" : ""}

@@ -2,25 +2,37 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { io } from "socket.io-client";
 import { Lock, LogOut, Mic, Pencil, RefreshCw, Users, Info, Settings, Heart, ChevronDown } from "lucide-react";
-import { request, SOCKET_URL, grantRoomAccess, getAdminToken, setAdminToken } from "../lib/api";
+import { request, SOCKET_URL, grantRoomAccess, getAdminToken, setAdminToken, takePendingRoom } from "../lib/api";
 import MySpeakLogo from "./MySpeakLogo";
 import type { Group, Participant } from "../types";
 import NameModal from "./NameModal";
 import Footer from "./Footer";
 import Avatar from "./Avatar";
+import WinterEffects from "./WinterEffects";
+import { usePrivateRoomAccess } from "../hooks/usePrivateRoomAccess";
+import PrivateRoomAccess from "./PrivateRoomAccess";
+import type { KnockResult } from "./PrivateRoomAccess";
 import { DEFAULT_MEMOJI, coerceAvatar } from "../lib/avatar";
+import { isWinterActive } from "../lib/winter";
 
 interface GroupCardProps {
   group: Group;
   displayName: string;
   onJoin: (group: Group) => void;
+  onGenerateCode: (group: Group) => Promise<{ code?: string; error?: string }>;
+  onSubmitCode: (group: Group, code: string) => Promise<string | null>;
+  onKnock: (group: Group, onWaiting: (knockId: string) => void) => Promise<KnockResult>;
+  onCancelKnock: (knockId: string) => void;
   index: number;
+  /** Snow settles on this card while the winter effect is on. */
+  snowLedge: boolean;
 }
 
-const GroupCard = React.memo(function GroupCard({ group, displayName, onJoin, index }: GroupCardProps) {
+const GroupCard = React.memo(function GroupCard({ group, displayName, onJoin, onGenerateCode, onSubmitCode, onKnock, onCancelKnock, index, snowLedge }: GroupCardProps) {
   const isLive = group.participants.length > 0;
   return (
     <div
+      data-snow-ledge={snowLedge ? group.id : undefined}
       className={`glass-card p-5 sm:p-6 opacity-0 animate-slide-up stagger-${Math.min(index + 1, 6)} ${isLive ? "ring-1 ring-emerald-500/20" : ""}`}
       style={{ animationFillMode: "forwards" }}
     >
@@ -82,18 +94,45 @@ const GroupCard = React.memo(function GroupCard({ group, displayName, onJoin, in
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => onJoin(group)}
-        disabled={!displayName || group.isFull}
-        className="btn-primary mt-4 flex h-12 w-full items-center justify-center gap-2 text-sm sm:mt-5 sm:h-11"
-      >
-        {group.hasPasscode ? <Lock size={15} /> : <Mic size={16} />}
-        {group.hasPasscode ? "Enter passcode" : "Join room"}
-      </button>
+      {group.hasPasscode ? (
+        <PrivateRoomAccess
+          group={group}
+          disabled={!displayName || group.isFull}
+          onGenerate={onGenerateCode}
+          onSubmit={onSubmitCode}
+          onKnock={onKnock}
+          onCancelKnock={onCancelKnock}
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => onJoin(group)}
+          disabled={!displayName || group.isFull}
+          className="btn-primary mt-4 flex h-12 w-full items-center justify-center gap-2 text-sm sm:mt-5 sm:h-11"
+        >
+          <Mic size={16} />
+          Join room
+        </button>
+      )}
     </div>
   );
 });
+
+interface RoomSection {
+  key: string;
+  label: string;
+  icon: "open" | "private";
+  rooms: Group[];
+}
+
+/** Open rooms first, then passcode rooms in their own section. Order inside each is kept. */
+function splitPrivateRooms(rooms: Group[]): RoomSection[] {
+  const sections: RoomSection[] = [
+    { key: "open", label: "Open rooms", icon: "open", rooms: rooms.filter((r) => !r.hasPasscode) },
+    { key: "private", label: "Private rooms", icon: "private", rooms: rooms.filter((r) => r.hasPasscode) },
+  ];
+  return sections.filter((section) => section.rooms.length > 0);
+}
 
 export default function HomePage() {
   const navigate = useNavigate();
@@ -102,9 +141,6 @@ export default function HomePage() {
   );
   const [groups, setGroups] = useState<Group[]>([]);
   const [config, setConfig] = useState<{ agoraAppId: string; tokenEnabled: boolean }>({ agoraAppId: "", tokenEnabled: false });
-  const [passcodeModal, setPasscodeModal] = useState<Group | null>(null);
-  const [passcodeInput, setPasscodeInput] = useState("");
-  const [passcodeError, setPasscodeError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const socketRef = useRef<ReturnType<typeof io> | null>(null);
@@ -123,7 +159,13 @@ export default function HomePage() {
   }, [menuOpen]);
 
   const visibleGroups = useMemo(() => groups.filter((g) => !g.isFull), [groups]);
+  const [winter] = useState(() => isWinterActive());
+  const snowLedgeIds = useMemo(
+    () => new Set(visibleGroups.filter((g) => !g.hasPasscode).slice(0, 3).map((g) => g.id)),
+    [visibleGroups]
+  );
   const totalOnline = useMemo(() => groups.reduce((sum, g) => sum + g.count, 0), [groups]);
+  const roomSections = useMemo(() => splitPrivateRooms(visibleGroups), [visibleGroups]);
 
   function handleAdminLogout() {
     setAdminToken("");
@@ -164,6 +206,9 @@ export default function HomePage() {
     }
     setDisplayName(name);
     setEditingName(false);
+
+    const pending = takePendingRoom();
+    if (pending) navigate(`/room/${pending.roomId}${pending.token ? `#invite=${pending.token}` : ""}`);
   }
 
   // Avatar applies the moment it's tapped — not only on Save — so a pick is
@@ -181,44 +226,28 @@ export default function HomePage() {
     setEditingName(false);
   }
 
-  function joinRoom(group: Group, passcode = "") {
+  function joinRoom(group: Group, passcode = "", admission = "") {
     grantRoomAccess(group.id, passcode);
     navigate(`/room/${group.id}`, {
-      state: { group, passcode }
+      // The admission pass rides in history state, never in the URL.
+      state: { group, passcode, admission }
     });
   }
 
   function handleJoinRequest(group: Group) {
-    if (group.hasPasscode) {
-      setPasscodeModal(group);
-      setPasscodeInput("");
-      setPasscodeError("");
-    } else {
-      joinRoom(group);
-    }
+    joinRoom(group);
   }
 
-  function handlePasscodeSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!passcodeInput.trim() || !socketRef.current) return;
-
-    const socket = socketRef.current;
-    socket.emit(
-      "group:verify-passcode",
-      { groupId: passcodeModal!.id, passcode: passcodeInput.trim() },
-      (reply: { ok: boolean; error?: string }) => {
-        if (reply?.ok) {
-          joinRoom(passcodeModal!, passcodeInput.trim());
-          setPasscodeModal(null);
-        } else {
-          setPasscodeError(reply?.error || "Wrong passcode.");
-        }
-      }
-    );
-  }
+  const access = usePrivateRoomAccess({
+    getSocket: () => socketRef.current,
+    displayName,
+    avatar: userAvatar,
+    onEnter: (group, { passcode, admission }) => joinRoom(group, passcode, admission),
+  });
 
   return (
     <main className="min-h-[100dvh] pb-[env(safe-area-inset-bottom)]">
+      {winter && <WinterEffects />}
       {(!displayName || editingName) && (
         <NameModal
           onSave={saveDisplayName}
@@ -229,58 +258,11 @@ export default function HomePage() {
         />
       )}
 
-      {passcodeModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" />
-          <form onSubmit={handlePasscodeSubmit} className="relative w-full sm:max-w-sm animate-[slideUp_0.2s_ease] sm:animate-scale-in">
-            <div className="glass-card p-7 rounded-t-2xl sm:rounded-2xl">
-              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-xl bg-white/[0.05]">
-                <Lock size={20} className="text-zinc-400" />
-              </div>
-              <h2 className="text-base font-semibold text-zinc-100">Passcode required</h2>
-              <p className="mt-2 text-sm leading-relaxed text-zinc-500">
-                Enter the passcode to join <span className="font-medium text-zinc-300">{passcodeModal.name}</span>
-              </p>
-              <p className="mt-2 text-xs text-zinc-500">
-                Don't have it? <a href="https://t.me/oazizcc" target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:underline">Ask admin</a>
-              </p>
-              {passcodeError && (
-                <div className="mt-4 rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-2.5 text-sm text-red-400">
-                  {passcodeError}
-                </div>
-              )}
-              <input
-                autoFocus
-                type="password"
-                value={passcodeInput}
-                onChange={(e) => setPasscodeInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") handlePasscodeSubmit(e); }}
-                placeholder="Enter passcode"
-                className="glass-input mt-4 h-12 sm:h-11 w-full px-4 text-base"
-              />
-              <div className="mt-5 flex gap-3 pb-[env(safe-area-inset-bottom)]">
-                <button
-                  type="button"
-                  onClick={() => setPasscodeModal(null)}
-                  className="btn-secondary h-12 sm:h-11 flex-1 text-sm"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!passcodeInput.trim()}
-                  className="btn-primary h-12 sm:h-11 flex-1 text-sm"
-                >
-                  Join
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
-
       <div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
-        <header className="flex items-center justify-between pb-8 sm:pb-10 lg:pb-12">
+        <header
+          data-string-lights
+          className={`flex items-center justify-between ${winter ? "mb-12 lg:mb-14" : "mb-8 sm:mb-10 lg:mb-12"}`}
+        >
           <div className="flex items-center gap-2.5">
             <MySpeakLogo className="h-8 w-8 rounded-lg" />
             <h1 className="text-lg sm:text-xl font-semibold text-zinc-100">MySpeak</h1>
@@ -403,15 +385,43 @@ export default function HomePage() {
               ))}
             </div>
           ) : visibleGroups.length ? (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 sm:gap-5">
-              {visibleGroups.map((group, i) => (
-                <GroupCard
-                  key={group.id}
-                  group={group}
-                  displayName={displayName}
-                  onJoin={handleJoinRequest}
-                  index={i}
-                />
+            <div className="flex flex-col gap-8 sm:gap-10">
+              {roomSections.map((section) => (
+                <section key={section.key} aria-labelledby={`rooms-${section.key}`}>
+                  <div className="mb-4 flex items-center gap-3">
+                    <h2
+                      id={`rooms-${section.key}`}
+                      className="flex shrink-0 items-center gap-2 text-sm font-semibold text-zinc-200"
+                    >
+                      {section.icon === "private" ? (
+                        <Lock size={15} className="text-zinc-400" />
+                      ) : (
+                        <Users size={15} className="text-accent" />
+                      )}
+                      {section.label}
+                    </h2>
+                    <hr className="flex-1 border-t border-white/[0.08]" />
+                    <span className="shrink-0 text-xs text-zinc-500">
+                      {section.rooms.length} room{section.rooms.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 sm:gap-5">
+                    {section.rooms.map((group, i) => (
+                      <GroupCard
+                        key={group.id}
+                        group={group}
+                        displayName={displayName}
+                        onJoin={handleJoinRequest}
+                        onGenerateCode={access.generateCode}
+                        onSubmitCode={access.submitCode}
+                        onKnock={access.askToJoin}
+                        onCancelKnock={access.cancelKnock}
+                        index={i}
+                        snowLedge={snowLedgeIds.has(group.id)}
+                      />
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
           ) : (

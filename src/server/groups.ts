@@ -69,7 +69,9 @@ export function createGroup(
     passcode: passcodeHash || "",
     createdAt: new Date().toISOString(),
     order: maxOrder + 1,
-    participants: new Map()
+    participants: new Map(),
+    session: null,
+    sessionEpoch: 0
   };
 
   state.groups.set(id, group);
@@ -79,7 +81,7 @@ export function createGroup(
 export function replaceGroups(state: RoomState, records: GroupRecord[]): void {
   state.groups.clear();
   for (const record of records) {
-    state.groups.set(record.id, { ...record, participants: new Map() });
+    state.groups.set(record.id, { ...record, participants: new Map(), session: null, sessionEpoch: 0 });
   }
 }
 
@@ -109,6 +111,8 @@ export function serializeGroup(group: Group) {
     channelName: group.channelName,
     maxUsers: group.maxUsers,
     hasPasscode: Boolean(group.passcode),
+    // Only whether a session is live, never the code or anything derived from it.
+    hasActiveCode: Boolean(group.session),
     createdAt: group.createdAt,
     order: group.order ?? 0,
     count: participants.length,

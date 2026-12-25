@@ -22,7 +22,13 @@ export function useRoomChat(socket: Socket | null, groupId: string) {
   // Only follow new messages when the user is already at the bottom, so a
   // long history is never yanked out from under someone reading older ones.
   const [chatPinned, setChatPinned] = useState(true);
-  const { announce } = useVoiceAnnounce();
+  const { announce, chimeId, setChimeId, testChime } = useVoiceAnnounce();
+  // Socket listeners are attached once per room, so read the chime through a
+  // ref: changing the sound mid-call then applies to the very next event.
+  const announceRef = useRef(announce);
+  useEffect(() => {
+    announceRef.current = announce;
+  }, [announce]);
 
   useEffect(() => {
     showChatRef.current = showChat;
@@ -40,7 +46,7 @@ export function useRoomChat(socket: Socket | null, groupId: string) {
       if (!showChatRef.current) setUnreadCount((c) => c + 1);
     }
     if (msg?.system && msg.type) {
-      announce();
+      announceRef.current();
     }
   }
 
@@ -94,6 +100,8 @@ export function useRoomChat(socket: Socket | null, groupId: string) {
     setShowChat,
     chatPinned,
     setChatPinned,
+    /** Join/leave sound settings, shared with the settings panel. */
+    sounds: { chimeId, setChimeId, testChime },
     /** Socket event handlers and history loader, wired by useCallSession. */
     events: { handleChatMessage, handleTyping, handleCleared, loadHistory },
   };

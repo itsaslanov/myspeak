@@ -3,8 +3,18 @@ import { parseAgoraUid } from "./agora.ts";
 import { appendChatMessage, broadcastGroups, loadChatForGroup } from "./context.ts";
 import type { AppContext } from "./context.ts";
 import { normalizeClientId, serializeGroup, serializeGroups, systemMessage } from "./groups.ts";
-import { checkGroupPasscode } from "./passcode.ts";
+import { checkGroupPasscode, hashPasscode } from "./passcode.ts";
 import { socketClientIp } from "./rateLimit.ts";
+import crypto from "node:crypto";
+import {
+  ADMISSION_TTL_MS,
+  CODE_CLAIM_MS,
+  KNOCK_DENY_COOLDOWN_MS,
+  MAX_PENDING_KNOCKS,
+  createAdmissionPass,
+  formatRoomCode,
+  generateRoomCode,
+} from "./roomAccess.ts";
 import type { Group, Reply } from "./types.ts";
 
 type Payload = Record<string, any> | undefined;
@@ -14,10 +24,88 @@ function asReply(respond: unknown): Reply {
 }
 
 export function registerSocketHandlers(ctx: AppContext): void {
-  const { io, state, store, auth, tickets, limiters, config } = ctx;
+  const { io, state, store, auth, tickets, invites, limiters, config, sessionTimers, sessionGraceMs, knockTtlMs } = ctx;
   const { groups, sockets, chatMessages } = state;
 
-  function leaveGroup(socket: Socket): void {
+  /**
+   * A private room's code and invites live only while people use the room.
+   * Once it has been empty for the grace period, the session ends: the code is
+   * wiped and old invite links stop working (their epoch no longer matches).
+   */
+  function endSession(group: Group): void {
+    cancelSessionEnd(group);
+    group.session = null;
+    group.admissions?.clear();
+    const now = Date.now();
+    group.knockCooldowns?.forEach((until, ip) => {
+      if (until <= now) group.knockCooldowns!.delete(ip);
+    });
+  }
+
+  function scheduleSessionEnd(group: Group, delayMs = sessionGraceMs): void {
+    if (!group.session || group.participants.size > 0) return;
+    cancelSessionEnd(group);
+    const timer = setTimeout(() => {
+      sessionTimers.delete(group.id);
+      if (groups.get(group.id) !== group || group.participants.size > 0) return;
+      endSession(group);
+      broadcastGroups(ctx);
+    }, delayMs);
+    timer.unref?.();
+    sessionTimers.set(group.id, timer);
+  }
+
+  /** Reads the session afresh (it can change while a handler awaits). */
+  function currentSession(group: Group) {
+    return group.session ?? null;
+  }
+
+  function cancelSessionEnd(group: Group): void {
+    const timer = sessionTimers.get(group.id);
+    if (timer) clearTimeout(timer);
+    sessionTimers.delete(group.id);
+  }
+
+  /** Starts a new session (new epoch). `codeHash` is "" for invite-only sessions. */
+  function startSession(group: Group, codeHash: string) {
+    group.sessionEpoch = (group.sessionEpoch ?? 0) + 1;
+    group.session = { codeHash, epoch: group.sessionEpoch };
+    return group.session;
+  }
+
+  type KnockOutcome = "admitted" | "denied" | "timeout" | "cancelled";
+
+  /** Public view of a knock for the people inside: no socket id, no IP. */
+  function knockView(knock: { id: string; displayName: string; avatar: string }) {
+    return { knockId: knock.id, displayName: knock.displayName, avatar: knock.avatar };
+  }
+
+  /**
+   * Ends a knock: removes it, tells everyone inside to drop the notice, and
+   * tells the knocker the outcome (with an admission pass when admitted).
+   */
+  function endKnock(group: Group, knockId: string, outcome: KnockOutcome, extra: Record<string, unknown> = {}): boolean {
+    const knock = group.knocks?.get(knockId);
+    if (!knock) return false;
+    clearTimeout(knock.timer);
+    group.knocks!.delete(knockId);
+    io.to(group.id).emit("knock:removed", { knockId });
+    if (outcome !== "cancelled") {
+      io.to(knock.socketId).emit("knock:resolved", { knockId, groupId: group.id, status: outcome, ...extra });
+    }
+    return true;
+  }
+
+  /** Nobody left inside to answer: every waiting knock ends as unanswered. */
+  function endAllKnocks(group: Group): void {
+    for (const knockId of Array.from(group.knocks?.keys() ?? [])) endKnock(group, knockId, "timeout");
+  }
+
+  /**
+   * `deliberate` means the person chose to go (Leave, back button) rather than
+   * losing their connection. The last one out then frees the room right away.
+   */
+  function leaveGroup(socket: Socket, deliberate = false): void {
     const active = sockets.get(socket.id);
     if (!active) return;
 
@@ -30,6 +118,11 @@ export function registerSocketHandlers(ctx: AppContext): void {
 
       if (displayName) {
         appendChatMessage(ctx, group.id, systemMessage(`${displayName} left the group`, "leave"));
+      }
+      if (group.participants.size === 0) {
+        endAllKnocks(group);
+        if (deliberate) endSession(group);
+        else scheduleSessionEnd(group);
       }
     }
 
@@ -96,6 +189,144 @@ export function registerSocketHandlers(ctx: AppContext): void {
   io.on("connection", (socket) => {
     socket.emit("groups:update", serializeGroups(state));
 
+    // Private rooms only: the first person into an empty room generates its
+    // code. While a session is live (people inside, or within the grace
+    // period), nobody else can replace the code.
+    socket.on("room:generate-code", async (payload: Payload, respond: unknown) => {
+      const reply = asReply(respond);
+      const group = groups.get(String(payload?.groupId || ""));
+      if (!group) return reply({ ok: false, error: "Group not found." });
+      if (!group.passcode) return reply({ ok: false, error: "Only private rooms use codes." });
+
+      const limit = limiters.roomCode.hit(socketClientIp(socket, config.trustProxyHops));
+      if (!limit.allowed) {
+        return reply({ ok: false, status: 429, error: `Too many codes. Try again in ${limit.retryAfterSec}s.`, retryAfter: limit.retryAfterSec });
+      }
+
+      if (group.participants.size > 0 || group.session) {
+        return reply({ ok: false, error: "This room is in use. Ask someone inside for an invite link." });
+      }
+
+      // Claim synchronously (empty hash never verifies) so a second, racing
+      // request sees the session and is refused before we finish hashing.
+      const session = startSession(group, "");
+      const code = generateRoomCode();
+      const codeHash = await hashPasscode(code);
+      if (currentSession(group) !== session) return reply({ ok: false, error: "This room just changed. Try again." });
+      session.codeHash = codeHash;
+
+      // Lapses on its own if nobody joins in time.
+      scheduleSessionEnd(group, CODE_CLAIM_MS);
+      broadcastGroups(ctx);
+      return reply({ ok: true, code: formatRoomCode(code) });
+    });
+
+    // People inside a private room can mint an invite link for this session.
+    socket.on("room:create-invite", (_payload: Payload, respond: unknown) => {
+      const reply = asReply(respond);
+      const membership = activeMembership(socket);
+      if ("error" in membership) return reply({ ok: false, error: membership.error });
+      const { group, participant } = membership;
+      if (!participant) return reply({ ok: false, error: "Not in this room." });
+      if (!group.passcode) return reply({ ok: false, error: "Open rooms do not need invites." });
+
+      const limit = limiters.invite.hit(socket.id);
+      if (!limit.allowed) return reply({ ok: false, status: 429, error: "Too many invites. Try again shortly." });
+
+      // Joined with the admin passcode: open an invite-only session now.
+      const session = group.session ?? startSession(group, "");
+      const { token, expiresAt } = invites.sign(group.id, session.epoch);
+      return reply({ ok: true, token, expiresAt });
+    });
+
+    // Knock to join: ask the people inside a private room to let you in.
+    socket.on("knock:request", (payload: Payload, respond: unknown) => {
+      const reply = asReply(respond);
+      const group = groups.get(String(payload?.groupId || ""));
+      if (!group) return reply({ ok: false, error: "Group not found." });
+      if (!group.passcode) return reply({ ok: false, error: "This room is open. Just join." });
+      if (group.participants.size === 0) return reply({ ok: false, error: "Nobody is inside to let you in." });
+      if (group.participants.size >= group.maxUsers) return reply({ ok: false, error: "This room is full." });
+
+      const displayName = String(payload?.displayName || "").trim().replace(/\s+/g, " ").slice(0, 32);
+      if (!displayName) return reply({ ok: false, error: "Please enter your name first." });
+      const avatar = String(payload?.avatar || "").slice(0, 32);
+      const ip = socketClientIp(socket, config.trustProxyHops);
+
+      group.knockCooldowns ??= new Map();
+      const cooldownUntil = group.knockCooldowns.get(ip) ?? 0;
+      if (cooldownUntil > Date.now()) {
+        const wait = Math.ceil((cooldownUntil - Date.now()) / 1000);
+        return reply({ ok: false, status: 429, error: `You can ask again in ${wait}s.`, retryAfter: wait });
+      }
+
+      group.knocks ??= new Map();
+      for (const knock of group.knocks.values()) {
+        if (knock.socketId === socket.id) return reply({ ok: false, error: "You are already waiting." });
+      }
+      if (group.knocks.size >= MAX_PENDING_KNOCKS) {
+        return reply({ ok: false, error: "Too many people are waiting. Try again soon." });
+      }
+
+      const limit = limiters.knock.hit(`${ip}|${group.id}`);
+      if (!limit.allowed) {
+        return reply({ ok: false, status: 429, error: `Too many requests. Try again in ${limit.retryAfterSec}s.`, retryAfter: limit.retryAfterSec });
+      }
+
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => endKnock(group, id, "timeout"), knockTtlMs);
+      timer.unref?.();
+      const knock = { id, socketId: socket.id, ip, displayName, avatar, timer };
+      group.knocks.set(id, knock);
+
+      io.to(group.id).emit("knock:incoming", knockView(knock));
+      return reply({ ok: true, knockId: id, expiresInMs: knockTtlMs });
+    });
+
+    socket.on("knock:cancel", (payload: Payload, respond: unknown) => {
+      const reply = asReply(respond);
+      const knockId = String(payload?.knockId || "");
+      for (const group of groups.values()) {
+        const knock = group.knocks?.get(knockId);
+        if (knock && knock.socketId === socket.id) {
+          endKnock(group, knockId, "cancelled");
+          return reply({ ok: true });
+        }
+      }
+      return reply({ ok: false, error: "Nothing to cancel." });
+    });
+
+    // Anyone inside the room may answer; the first answer wins.
+    socket.on("knock:respond", (payload: Payload, respond: unknown) => {
+      const reply = asReply(respond);
+      const membership = activeMembership(socket);
+      if ("error" in membership) return reply({ ok: false, error: membership.error });
+      const { group, participant } = membership;
+      if (!participant) return reply({ ok: false, error: "Not in this room." });
+
+      const knockId = String(payload?.knockId || "");
+      const knock = group.knocks?.get(knockId);
+      if (!knock) return reply({ ok: false, error: "That request is no longer waiting." });
+
+      if (payload?.admit === true) {
+        if (group.participants.size >= group.maxUsers) {
+          endKnock(group, knockId, "denied", { reason: "full" });
+          return reply({ ok: false, error: "The room is full now." });
+        }
+        // Joined with the admin passcode: open a session so the pass has an epoch.
+        const session = group.session ?? startSession(group, "");
+        const pass = createAdmissionPass();
+        group.admissions ??= new Map();
+        group.admissions.set(pass, { epoch: session.epoch, expiresAt: Date.now() + ADMISSION_TTL_MS });
+        endKnock(group, knockId, "admitted", { admission: pass, admittedBy: participant.displayName });
+      } else {
+        group.knockCooldowns ??= new Map();
+        group.knockCooldowns.set(knock.ip, Date.now() + KNOCK_DENY_COOLDOWN_MS);
+        endKnock(group, knockId, "denied");
+      }
+      return reply({ ok: true });
+    });
+
     socket.on("group:verify-passcode", async (payload: Payload, respond: unknown) => {
       const reply = asReply(respond);
       const group = groups.get(String(payload?.groupId || ""));
@@ -124,8 +355,27 @@ export function registerSocketHandlers(ctx: AppContext): void {
       if (!group) return reply({ ok: false, error: "Group not found." });
       if (!displayName) return reply({ ok: false, error: "Please enter your name first." });
 
-      const failure = await verifyPasscodeFor(socket, group, passcode);
-      if (failure) return reply({ ...failure });
+      // A valid invite for the current session stands in for the passcode,
+      // and so does an unused admission pass from an approved knock.
+      const admission = typeof payload?.admission === "string" ? group.admissions?.get(payload.admission) : undefined;
+      const admitted = Boolean(
+        admission && group.session && admission.epoch === group.session.epoch && admission.expiresAt >= Date.now()
+      );
+      if (admission) group.admissions!.delete(payload!.admission); // single use, valid or not
+      const invited =
+        admitted || Boolean(group.session && invites.verify(payload?.invite, group.id, group.session.epoch));
+      if (!invited && (payload?.invite || payload?.admission) && !passcode) {
+        // Expired, from a session that ended, or not for this room.
+        return reply({
+          ok: false,
+          accessDenied: true,
+          error: payload?.admission ? "Your approval expired. Ask to join again." : "This invite link has expired. Ask for a new one.",
+        });
+      }
+      if (!invited) {
+        const failure = await verifyPasscodeFor(socket, group, passcode);
+        if (failure) return reply({ ...failure, accessDenied: true });
+      }
       // The room may have been deleted, or this socket disconnected, while the
       // passcode was being hashed.
       if (groups.get(group.id) !== group) return reply({ ok: false, error: "Group not found." });
@@ -166,6 +416,7 @@ export function registerSocketHandlers(ctx: AppContext): void {
         joinedAt: new Date().toISOString()
       });
       sockets.set(socket.id, { groupId: group.id });
+      cancelSessionEnd(group);
 
       const serialized = serializeGroup(group);
       io.to(group.id).emit("presence:update", serialized);
@@ -176,13 +427,16 @@ export function registerSocketHandlers(ctx: AppContext): void {
         appendChatMessage(ctx, group.id, systemMessage(`${displayName} joined the group`, "join"));
       }
 
+      // Show the newcomer anyone who is already waiting at the door.
+      if (group.knocks?.size) socket.emit("knock:list", Array.from(group.knocks.values()).map(knockView));
+
       // Proof for /api/agora/token that this caller passed the passcode check.
       const joinTicket = tickets.sign(group.id, parseAgoraUid(uid));
       return reply({ ok: true, group: serialized, joinTicket });
     });
 
     socket.on("presence:leave", (_payload: Payload, respond: unknown) => {
-      leaveGroup(socket);
+      leaveGroup(socket, true);
       if (typeof respond === "function") respond({ ok: true });
     });
 
@@ -285,8 +539,15 @@ export function registerSocketHandlers(ctx: AppContext): void {
       return reply({ ok: true });
     });
 
-    socket.on("disconnect", () => {
-      leaveGroup(socket);
+    socket.on("disconnect", (reason) => {
+      for (const group of groups.values()) {
+        for (const knock of Array.from(group.knocks?.values() ?? [])) {
+          if (knock.socketId === socket.id) endKnock(group, knock.id, "cancelled");
+        }
+      }
+      // The page closes its socket itself when you navigate away inside the
+      // app; a reload, closed tab or lost network shows up as a dropped transport.
+      leaveGroup(socket, reason === "client namespace disconnect");
     });
 
     socket.on("kick:user", (payload: Payload, respond: unknown) => {
@@ -316,6 +577,8 @@ export function registerSocketHandlers(ctx: AppContext): void {
       broadcastGroups(ctx);
 
       appendChatMessage(ctx, group.id, systemMessage(`${target.displayName} was kicked by admin`, "leave"));
+      if (group.participants.size === 0) endAllKnocks(group);
+      scheduleSessionEnd(group);
       return reply({ ok: true });
     });
   });

@@ -1,7 +1,56 @@
 import { Link } from "react-router-dom";
-import { ArrowLeft, Headphones, Zap, Shield, MessageSquare, Mic, Gamepad2, Clock } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Headphones, Zap, Shield, MessageSquare, Mic, Gamepad2, Clock } from "lucide-react";
+import BackButton from "./BackButton";
 import Footer from "./Footer";
 import MySpeakLogo from "./MySpeakLogo";
+import Avatar from "./Avatar";
+import { MEMOJI_OPTIONS } from "../lib/avatar";
+import { request } from "../lib/api";
+import type { Group } from "../types";
+
+/** A few memoji faces from the avatar set, shown under the intro. */
+const HERO_FACES = MEMOJI_OPTIONS.slice(0, 5);
+
+/**
+ * Real-time hint next to the faces: how many people are in rooms right now,
+ * from the same /api/groups data the home page uses. Shows a gentle invite
+ * when nobody is in, and nothing at all until the first answer arrives, so
+ * it never flashes a wrong number.
+ */
+function LivePresence() {
+  const [online, setOnline] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    request<{ groups: Group[] }>("/api/groups")
+      .then(({ groups }) => {
+        if (active) setOnline((groups || []).reduce((sum, g) => sum + (g.count || 0), 0));
+      })
+      .catch(() => {
+        if (active) setOnline(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (online === null) return <span className="h-5" aria-hidden="true" />;
+
+  if (online === 0) {
+    return <p className="text-sm text-zinc-500">Rooms are open. Be the first to drop in.</p>;
+  }
+
+  return (
+    <p className="flex items-center gap-2 text-sm text-zinc-400" aria-live="polite">
+      <span className="relative flex h-2 w-2">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/60" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+      </span>
+      {online} {online === 1 ? "person" : "people"} talking right now
+    </p>
+  );
+}
 
 const features = [
   {
@@ -62,24 +111,35 @@ export default function AboutPage() {
   return (
     <main className="min-h-screen flex flex-col">
       <div className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-6 sm:py-10 lg:px-8 flex-1 flex flex-col">
-        <Link to="/" className="btn-secondary mb-10 inline-flex h-10 w-fit items-center gap-2 px-4 text-sm">
-          <ArrowLeft size={15} />
-          Back
-        </Link>
+        <BackButton to="/" className="mb-10" />
 
-        <div className="mb-14 sm:mb-16">
-          <div className="flex items-center gap-4 mb-6">
+        <header className="mb-14 sm:mb-16">
+          <div className="mb-6 flex items-center gap-4">
             <MySpeakLogo className="h-14 w-14 rounded-2xl" />
             <div>
               <h1 className="text-3xl font-bold text-zinc-100 sm:text-4xl">MySpeak</h1>
-              <p className="text-base text-zinc-500">Instant voice for gamers. No servers. No setup. No bloat.</p>
+              <p className="text-base text-zinc-500">Instant voice for gamers.</p>
             </div>
           </div>
-          <p className="max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg">
-            Skip the overhead of Discord servers and Telegram groups. Open a tab, join a room,
-            and you're talking — in seconds.
+          <p className="max-w-xl text-base leading-relaxed text-zinc-400">
+            MySpeak is a simple place to talk with friends. Pick a name, join a room and start
+            talking. There is no app to install, no server to set up and no account to create.
           </p>
-        </div>
+
+          <div className="mt-7 flex items-center gap-3">
+            <div className="flex -space-x-3">
+              {HERO_FACES.map((face) => (
+                <span
+                  key={face}
+                  className="h-11 w-11 overflow-hidden rounded-full bg-zinc-800 ring-2 ring-[#09090b]"
+                >
+                  <Avatar value={face} />
+                </span>
+              ))}
+            </div>
+            <LivePresence />
+          </div>
+        </header>
 
         <section className="mb-14 sm:mb-16">
           <h2 className="mb-7 text-xl font-semibold text-zinc-100 sm:text-2xl">Why MySpeak?</h2>

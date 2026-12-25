@@ -98,3 +98,51 @@ export function getRoomPasscode(groupId: string): string {
 export function revokeRoomAccess(groupId: string): void {
   localStorage.removeItem(`myspeak:room-access:${groupId}`);
 }
+
+/*
+ * Invite links look like /room/<id>#invite=<token>. The token lives in the
+ * URL fragment, which browsers never send to servers, proxies or as a
+ * Referer. Pages read it once, strip it from the address bar, and keep it in
+ * sessionStorage (this tab only, gone when the tab closes) so a reload works.
+ */
+const PENDING_ROOM_KEY = "myspeak:pending-room";
+const roomInviteKey = (roomId: string) => `myspeak:invite:${roomId}`;
+
+/** Takes `#invite=<token>` off the current URL, if present. */
+export function readInviteFromUrl(): string {
+  const match = window.location.hash.match(/(?:^#|&)invite=([A-Za-z0-9_\-.]{1,512})/);
+  if (!match) return "";
+  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  return match[1];
+}
+
+export function saveRoomInvite(roomId: string, token: string): void {
+  try { sessionStorage.setItem(roomInviteKey(roomId), token); } catch {}
+}
+
+export function getRoomInvite(roomId: string): string {
+  try { return sessionStorage.getItem(roomInviteKey(roomId)) || ""; } catch { return ""; }
+}
+
+export function clearRoomInvite(roomId: string): void {
+  try { sessionStorage.removeItem(roomInviteKey(roomId)); } catch {}
+}
+
+/** Remembers the room (and invite, if any) while a first-time visitor picks a name. */
+export function savePendingRoom(roomId: string, token: string): void {
+  try { sessionStorage.setItem(PENDING_ROOM_KEY, JSON.stringify({ roomId, token })); } catch {}
+}
+
+export function takePendingRoom(): { roomId: string; token: string } | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_ROOM_KEY);
+    sessionStorage.removeItem(PENDING_ROOM_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { roomId?: unknown; token?: unknown };
+    return typeof parsed.roomId === "string" && typeof parsed.token === "string"
+      ? { roomId: parsed.roomId, token: parsed.token }
+      : null;
+  } catch {
+    return null;
+  }
+}

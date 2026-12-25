@@ -95,6 +95,12 @@ export function registerRoutes(app: Express, ctx: AppContext): void {
     }
 
     io.to(group.id).emit("group:deleted", { id: group.id });
+    // Anyone still waiting at the door gets an answer right away.
+    group.knocks?.forEach((knock) => {
+      clearTimeout(knock.timer);
+      io.to(knock.socketId).emit("knock:resolved", { knockId: knock.id, groupId: group.id, status: "timeout" });
+    });
+    group.knocks?.clear();
     for (const socketId of group.participants.keys()) {
       sockets.delete(socketId);
     }

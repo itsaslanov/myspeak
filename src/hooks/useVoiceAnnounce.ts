@@ -43,17 +43,6 @@ function genChime(): Float32Array {
   }, 0.8);
 }
 
-function genClassic(): Float32Array {
-  return genSamples((t) => {
-    const env = Math.exp(-t * 6);
-    let v = 0;
-    v += Math.sin(2 * Math.PI * 880 * t) * 0.35;
-    v += Math.sin(2 * Math.PI * 1320 * t) * 0.12;
-    v += Math.sin(2 * Math.PI * 1760 * t) * 0.06;
-    return (v * env) * 0.6;
-  }, 0.6);
-}
-
 function genPop(): Float32Array {
   return genSamples((t) => {
     const env = Math.exp(-t * 30);
@@ -62,47 +51,12 @@ function genPop(): Float32Array {
   }, 0.15);
 }
 
-function genBell(): Float32Array {
-  return genSamples((t) => {
-    const env = Math.exp(-t * 3);
-    let v = 0;
-    v += Math.sin(2 * Math.PI * 1318.5 * t) * 0.25;
-    v += Math.sin(2 * Math.PI * 1975.5 * t) * 0.1;
-    v += Math.sin(2 * Math.PI * 2637 * t) * 0.05;
-    v += Math.sin(2 * Math.PI * 3951 * t) * 0.03;
-    return (v * env) * 0.5;
-  }, 1.2);
-}
-
-function genSignal(): Float32Array {
-  return genSamples((t) => {
-    const env = Math.exp(-t * 4);
-    const beat = Math.sin(2 * Math.PI * 8 * t) > 0 ? 1 : 0;
-    let v = 0;
-    v += Math.sin(2 * Math.PI * 440 * t) * 0.2;
-    v += Math.sin(2 * Math.PI * 660 * t) * 0.1;
-    v += Math.sin(2 * Math.PI * 880 * t) * 0.07;
-    return (v * env * (0.5 + 0.5 * beat)) * 0.6;
-  }, 1);
-}
-
 function genDrop(): Float32Array {
   return genSamples((t) => {
     const env = Math.exp(-t * 10);
     const f = 800 - 600 * Math.exp(-t * 8);
     return Math.sin(2 * Math.PI * f * t) * 0.4 * env;
   }, 0.4);
-}
-
-function genChord(): Float32Array {
-  return genSamples((t) => {
-    const env = Math.exp(-t * 5);
-    let v = 0;
-    [261.63, 329.63, 392, 523.25].forEach((f) => {
-      v += Math.sin(2 * Math.PI * f * t) * 0.12;
-    });
-    return v * env * 0.6;
-  }, 0.8);
 }
 
 function genNotification(): Float32Array {
@@ -118,17 +72,6 @@ function genNotification(): Float32Array {
   }, 0.5);
 }
 
-function genTone(): Float32Array {
-  return genSamples((t) => {
-    const env = Math.exp(-t * 5);
-    let v = 0;
-    v += Math.sin(2 * Math.PI * 660 * t) * 0.3;
-    v += Math.sin(2 * Math.PI * 990 * t) * 0.1;
-    v += Math.sin(2 * Math.PI * 1320 * t) * 0.05;
-    return v * env * 0.5;
-  }, 0.7);
-}
-
 function genMellow(): Float32Array {
   return genSamples((t) => {
     const env = Math.exp(-t * 7);
@@ -140,36 +83,49 @@ function genMellow(): Float32Array {
   }, 0.6);
 }
 
-function genTap(): Float32Array {
-  return genSamples((t) => {
-    const env = Math.exp(-t * 80);
-    const f = 1200 - 400 * Math.exp(-t * 30);
-    return Math.sin(2 * Math.PI * f * t) * 0.3 * env;
-  }, 0.08);
+export interface SoundOption {
+  id: string;
+  label: string;
+  hint: string;
 }
 
-const SOUNDS: Record<string, string> = {};
+/**
+ * The five join/leave sounds people can pick from, softest first. Ids are
+ * what is saved in localStorage, so keep them stable ("notif" stays "notif"
+ * even though it is shown as "Two-tone").
+ */
+export const SOUND_OPTIONS: SoundOption[] = [
+  { id: "mellow", label: "Mellow", hint: "Soft and warm" },
+  { id: "chime", label: "Chime", hint: "Bright and clear" },
+  { id: "pop", label: "Pop", hint: "Short and quick" },
+  { id: "drop", label: "Drop", hint: "Playful bloop" },
+  { id: "notif", label: "Two-tone", hint: "Classic two-note alert" },
+];
 
-function defineSound(id: string, fn: () => Float32Array) {
-  SOUNDS[id] = wavUrl(fn());
-}
+const DEFAULT_SOUND = "mellow";
 
-defineSound("chime", genChime);
-defineSound("classic", genClassic);
-defineSound("pop", genPop);
-defineSound("bell", genBell);
-defineSound("signal", genSignal);
-defineSound("drop", genDrop);
-defineSound("chord", genChord);
-defineSound("notif", genNotification);
-defineSound("tone", genTone);
-defineSound("mellow", genMellow);
-defineSound("tap", genTap);
+const GENERATORS: Record<string, () => Float32Array> = {
+  mellow: genMellow,
+  chime: genChime,
+  pop: genPop,
+  drop: genDrop,
+  notif: genNotification,
+};
 
-export const SOUND_LIST = Object.keys(SOUNDS);
+const SOUNDS: Record<string, string> = Object.fromEntries(
+  SOUND_OPTIONS.map(({ id }) => [id, wavUrl(GENERATORS[id]())])
+);
 
+export const SOUND_LIST = SOUND_OPTIONS.map((option) => option.id);
+
+/** The saved choice, or the default when nothing (or a retired sound) is saved. */
 function loadChime(): string {
-  try { return localStorage.getItem(STORAGE_KEY) || "mellow"; } catch { return "mellow"; }
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return saved && saved in SOUNDS ? saved : DEFAULT_SOUND;
+  } catch {
+    return DEFAULT_SOUND;
+  }
 }
 function saveChime(v: string) {
   try { localStorage.setItem(STORAGE_KEY, v); } catch {}
@@ -212,5 +168,5 @@ export function useVoiceAnnounce() {
     a.play().catch(() => {});
   }, []);
 
-  return { chimeId, setChimeId, announce, testChime, soundList: SOUND_LIST };
+  return { chimeId, setChimeId, announce, testChime, soundOptions: SOUND_OPTIONS };
 }

@@ -1,108 +1,71 @@
-import { useEffect, useState } from "react";
 import type { Participant } from "../../types";
-import ParticipantStrip from "./ParticipantStrip";
-import SpotlightCard from "./SpotlightCard";
-import type { VoiceMeta, VoiceState } from "./voiceState";
+import { OpenSeatCard, ParticipantCard, cardStateFor } from "./ParticipantCard";
+import type { VoiceState } from "./voiceState";
+
+/** Never draw more than this many cards' worth of open seats in a big room. */
+const MAX_CARDS_WITH_OPEN_SEATS = 8;
 
 interface VoiceStageProps {
-  groupId: string;
   participants: Participant[];
+  maxUsers: number;
   uid: number;
   displayName: string;
   avatar: string;
   isAdmin: boolean;
   speakingMap: Record<string, boolean>;
   stateFor: (p: Participant) => VoiceState;
-  voiceMeta: Record<VoiceState, VoiceMeta>;
-  micEnabled: boolean;
   micToggleDisabled: boolean;
   onToggleMic: () => void;
+  inviteLink: string | null;
 }
 
-/** Spotlight card plus the strip of everyone else. */
+/** Everyone in the room as cards (you first), followed by open seats. */
 export default function VoiceStage({
-  groupId,
   participants,
+  maxUsers,
   uid,
   displayName,
   avatar,
   isAdmin,
   speakingMap,
   stateFor,
-  voiceMeta,
-  micEnabled,
   micToggleDisabled,
   onToggleMic,
+  inviteLink,
 }: VoiceStageProps) {
-  // Tapping someone else in the strip swaps them into the big spotlight card.
-  // null === you are in the spotlight (the default).
-  const [pinnedUid, setPinnedUid] = useState<number | null>(null);
-
-  // If the person you spotlighted leaves the room, fall back to yourself.
-  useEffect(() => {
-    if (pinnedUid == null) return;
-    if (!participants.some((p) => Number(p.uid) === pinnedUid)) setPinnedUid(null);
-  }, [participants, pinnedUid]);
-
-  // Starting in a different room always begins with your own card in the spotlight.
-  useEffect(() => {
-    setPinnedUid(null);
-  }, [groupId]);
-
-  const self =
-    participants.find((p) => Number(p.uid) === uid) ||
-    ({
-      socketId: "self",
-      uid,
-      displayName,
-      avatar,
-      admin: isAdmin,
-      joinedAt: new Date().toISOString(),
-    } as Participant);
-  // Everyone in the room, making sure you are always represented
-  // even before the server has echoed your presence back.
-  const allPeople = participants.some((p) => Number(p.uid) === uid)
-    ? participants
-    : [...participants, self];
-  // Spotlight is YOU by default, or whoever you tapped in the strip.
-  const pinned =
-    pinnedUid != null
-      ? allPeople.find((p) => Number(p.uid) === pinnedUid)
-      : undefined;
-  const active = pinned || self;
-  // Everyone except the spotlighted person: admins first, then by join time.
-  const strip = allPeople
-    .filter((p) => Number(p.uid) !== Number(active.uid))
+  const selfInList = participants.find((p) => Number(p.uid) === uid);
+  // Show yourself right away, even before the server echoes your presence.
+  const self: Participant =
+    selfInList ??
+    ({ socketId: "self", uid, displayName, avatar, admin: isAdmin, joinedAt: "" } as Participant);
+  const others = participants
+    .filter((p) => Number(p.uid) !== uid)
     .sort((a, b) => {
       if (!!a.admin !== !!b.admin) return a.admin ? -1 : 1;
       return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
     });
-  const activeState = stateFor(active);
+  const people = [self, ...others];
+  const openSeats = Math.max(0, Math.min(maxUsers - people.length, MAX_CARDS_WITH_OPEN_SEATS - people.length));
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 pb-1 pt-3 md:px-6 md:pb-4 md:pt-6">
-      <div className="relative z-10 flex w-full -translate-y-[4%] flex-col items-center justify-center gap-3.5 md:gap-5">
-        <SpotlightCard
-          key={`${active.socketId}-spotlight`}
-          active={active}
-          activeIsSelf={Number(active.uid) === uid}
-          speaking={!!speakingMap[String(active.uid)]}
-          state={activeState}
-          meta={voiceMeta[activeState]}
-          micEnabled={micEnabled}
-          micToggleDisabled={micToggleDisabled}
-          onToggleMic={onToggleMic}
-          onUnpin={() => setPinnedUid(null)}
-        />
-        <ParticipantStrip
-          strip={strip}
-          totalCount={allPeople.length}
-          uid={uid}
-          speakingMap={speakingMap}
-          stateFor={stateFor}
-          voiceMeta={voiceMeta}
-          onPin={setPinnedUid}
-        />
+    <div className="relative min-h-0 flex-1 overflow-y-auto px-3 pb-2 pt-4 md:px-6 md:pt-6">
+      <div className="mx-auto grid w-full max-w-4xl grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4 lg:grid-cols-4">
+        {people.map((p) => {
+          const isSelf = Number(p.uid) === uid;
+          return (
+            <ParticipantCard
+              key={p.socketId}
+              participant={p}
+              isSelf={isSelf}
+              state={cardStateFor(stateFor(p), !!speakingMap[String(p.uid)])}
+              micToggleDisabled={micToggleDisabled}
+              onToggleMic={isSelf ? onToggleMic : undefined}
+            />
+          );
+        })}
+        {Array.from({ length: openSeats }, (_, i) => (
+          <OpenSeatCard key={`open-${i}`} inviteLink={inviteLink} />
+        ))}
       </div>
     </div>
   );

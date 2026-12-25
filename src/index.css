@@ -269,49 +269,6 @@ input, textarea {
   animation: msg-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Buy Me a Coffee QR card */
-@keyframes qr-float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
-}
-
-@keyframes qr-sheen {
-  0% { transform: translateX(-130%) skewX(-18deg); }
-  55%, 100% { transform: translateX(230%) skewX(-18deg); }
-}
-
-@keyframes qr-pulse {
-  0%, 100% { opacity: 0.3; transform: scale(1); }
-  50% { opacity: 0.55; transform: scale(1.07); }
-}
-
-.qr-float { animation: qr-float 5s ease-in-out infinite; }
-
-.qr-sheen::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.5) 45%,
-    rgba(255, 255, 255, 0.5) 55%,
-    transparent 100%
-  );
-  transform: translateX(-130%) skewX(-18deg);
-  animation: qr-sheen 3.6s ease-in-out infinite;
-  pointer-events: none;
-}
-
-.qr-pulse { animation: qr-pulse 3.6s ease-in-out infinite; }
-
-@media (prefers-reduced-motion: reduce) {
-  .qr-float,
-  .qr-sheen::after,
-  .qr-pulse {
-    animation: none !important;
-  }
-}
 
 /* Native-feeling chat links: never browser blue, never visited purple. */
 .chat-link,
@@ -426,4 +383,21 @@ input, textarea {
   28% { transform: scale(1); filter: drop-shadow(0 0 4px rgba(251,113,133,0.4)); }
   42% { transform: scale(1.2); filter: drop-shadow(0 0 8px rgba(251,113,133,0.7)); }
   56% { transform: scale(1); filter: drop-shadow(0 0 4px rgba(251,113,133,0.4)); }
+}
+
+/* Participant card: rings ripple out from a speaking avatar. */
+@keyframes seat-ripple {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
+
+.seat-ripple {
+  animation: seat-ripple 2.4s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seat-ripple {
+    animation: none;
+    opacity: 0.25;
+  }
 }
