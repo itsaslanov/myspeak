@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="public/myspeak.svg" alt="MySpeak" width="72" />
+  <img src="https://github.com/user-attachments/assets/2a3ac5b0-153a-444d-b8b6-658426254d59" alt="MySpeak: voice rooms in the browser" width="100%" />
 </p>
-
-<h1 align="center">MySpeak</h1>
 
 <p align="center">
   <a href="https://github.com/itsaslanov/myspeak/actions/workflows/ci.yml"><img src="https://github.com/itsaslanov/myspeak/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -12,8 +10,7 @@
 </p>
 
 <p align="center">
-  Voice rooms in the browser. Pick a name, join a room, start talking.<br />
-  <a href="https://myspeak.team"><strong>myspeak.team</strong></a>
+  <a href="https://myspeak.team"><strong>Live: myspeak.team</strong></a>
 </p>
 
 ---
