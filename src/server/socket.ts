@@ -462,6 +462,7 @@ export function registerSocketHandlers(ctx: AppContext): void {
     socket.on("chat:history", async (payload: Payload, respond: unknown) => {
       const reply = asReply(respond);
       const groupId = String(payload?.groupId || "");
+      if (sockets.get(socket.id)?.groupId !== groupId) return reply({ ok: false, error: "Join this room first." });
 
       if (store) {
         // Full history, no cap. Returns the previous buffer on error so a
