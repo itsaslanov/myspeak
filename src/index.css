@@ -60,6 +60,11 @@ input, textarea {
 }
 
 @layer components {
+  /* One content width and side padding for the lobby, About, Donate and Admin. */
+  .page-container {
+    @apply mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8;
+  }
+
   .glass-card {
     background: rgba(24, 24, 27, 0.6);
     backdrop-filter: blur(24px) saturate(150%);
@@ -399,5 +404,149 @@ input, textarea {
   .seat-ripple {
     animation: none;
     opacity: 0.25;
+  }
+}
+
+/* Winter lobby. Each bulb brightens once per pass, so one glow travels the string. */
+@keyframes bulb-glow {
+  0%, 26%, 100% { opacity: 0.22; }
+  9% { opacity: 1; }
+}
+
+.bulb-glow {
+  animation: bulb-glow 6s ease-in-out infinite;
+}
+
+@keyframes snow-pop {
+  0% { transform: scale(0.2); opacity: 0; }
+  60% { transform: scale(1.08, 0.94); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.snow-pop {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: snow-pop 0.45s cubic-bezier(0.3, 0.7, 0.4, 1) backwards;
+}
+
+@keyframes snowman-wave {
+  0%, 100% { transform: rotate(0deg); }
+  25%, 75% { transform: rotate(-24deg); }
+  50% { transform: rotate(4deg); }
+}
+
+.snowman-wave {
+  animation: snowman-wave 0.7s ease-in-out 2;
+}
+
+@keyframes snowman-blink {
+  0%, 95%, 100% { transform: scaleY(1); }
+  97.5% { transform: scaleY(0.1); }
+}
+
+.snowman-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: snowman-blink 5.5s ease-in-out infinite;
+}
+
+.snowman {
+  transition: left 0.5s ease-out;
+}
+
+/* Little hops while a couple walks to each other. */
+@keyframes snowman-hop {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1.03, 0.97); }
+  25% { transform: translateY(-5px) rotate(-3deg); }
+  50% { transform: translateY(0) rotate(0deg) scale(1.03, 0.97); }
+  75% { transform: translateY(-5px) rotate(3deg); }
+}
+
+.snowman-hop {
+  transform-origin: 50% 100%;
+  animation: snowman-hop 0.56s ease-in-out 3;
+}
+
+@keyframes snow-heart {
+  0% { transform: translateY(8px) scale(0); opacity: 0; }
+  8% { transform: translateY(0) scale(1.25); opacity: 1; }
+  14%, 80% { transform: translateY(0) scale(1); opacity: 1; }
+  100% { transform: translateY(-7px) scale(0.9); opacity: 0; }
+}
+
+.snow-heart {
+  animation: snow-heart 6s ease-out infinite;
+}
+
+/* The card snow wiggles when somebody asks where to start. */
+@keyframes snow-nudge {
+  0%, 100% { transform: translateY(0); }
+  20%, 60% { transform: translateY(-4px); }
+  40%, 80% { transform: translateY(0); }
+}
+
+.snow-nudge {
+  animation: snow-nudge 0.8s ease-in-out;
+}
+
+/* Traces of thrown snowballs. */
+@keyframes splat-melt {
+  0% { transform: scale(0.3); opacity: 1; }
+  9% { transform: scale(1.12); }
+  14%, 55% { transform: scale(1); opacity: 0.95; }
+  100% { transform: translateY(12px) scale(0.92, 1.1); opacity: 0; }
+}
+
+.splat-melt {
+  animation: splat-melt 2.4s ease-out forwards;
+}
+
+@keyframes splat-screen {
+  0% { transform: scale(0.4); opacity: 1; }
+  10% { transform: scale(1.15); }
+  16%, 40% { transform: scale(1); opacity: 0.96; }
+  100% { transform: translateY(90px) scale(0.9, 1.25); opacity: 0; }
+}
+
+.splat-screen {
+  animation: splat-screen 1.9s ease-in forwards;
+}
+
+@keyframes hit-word {
+  0% { transform: translate(-50%, 6px) scale(0.6); opacity: 0; }
+  18% { transform: translate(-50%, 0) scale(1.15); opacity: 1; }
+  30%, 65% { transform: translate(-50%, -4px) scale(1); opacity: 1; }
+  100% { transform: translate(-50%, -16px); opacity: 0; }
+}
+
+.hit-word {
+  animation: hit-word 1.2s ease-out forwards;
+}
+
+.snowball-texture {
+  background:
+    radial-gradient(circle at 25% 65%, rgba(148, 172, 209, 0.5) 0 8%, transparent 9%),
+    radial-gradient(circle at 68% 30%, rgba(148, 172, 209, 0.45) 0 6%, transparent 7%),
+    radial-gradient(circle at 60% 78%, rgba(148, 172, 209, 0.4) 0 7%, transparent 8%),
+    radial-gradient(circle at 40% 35%, #ffffff, #e6eefb 60%, #b4c7e3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snowman {
+    transition: none;
+  }
+
+  .snowman-hop,
+  .snow-heart,
+  .snow-nudge,
+  .bulb-glow,
+  .snow-pop,
+  .snowman-wave,
+  .snowman-blink {
+    animation: none;
+  }
+
+  .bulb-glow {
+    opacity: 0.8;
   }
 }

@@ -43,7 +43,7 @@ MySpeak is a lightweight, TeamSpeak-style voice chat app. There are no accounts 
 - The server refuses to start in production without its admin secrets; there are no default credentials
 - Admin passwords and room passcodes are stored as scrypt hashes and compared in constant time (old plain-text passcodes are re-hashed on the next successful entry or change)
 - Agora tokens are only issued for existing rooms, and for passcode rooms only with a short-lived signed join ticket from a successful passcode check
-- Private-room codes are 8 random characters (40 bits) from the server's crypto RNG, stored only as a hash, and can only be generated while the room is empty, so nobody can take over an occupied room
+- Private-room codes are 8 random characters (40 bits) from the server's crypto RNG, stored only as a keyed hash, and can only be generated while the room is empty. Generating reserves nothing: the first person to join opens the room and voids every other unused code, so nobody can block rooms by generating codes or take over an occupied one
 - Invite links carry an HMAC-signed token (never the code) in the URL fragment, which browsers do not send to servers or in `Referer`; tokens expire after an hour and stop working as soon as the last person leaves (with a 20-second hold if their connection dropped, so a reload is safe)
 - Knocking never reveals the code: an admit issues a random single-use pass that expires in a minute. Knocks are rate-limited, capped per room, and a deny starts a two-minute cooldown
 - The admin-set passcode keeps working as a master code

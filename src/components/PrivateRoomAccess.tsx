@@ -15,8 +15,11 @@ const KNOCK_WAIT_SECONDS = 60;
 interface PrivateRoomAccessProps {
   group: Group;
   disabled: boolean;
-  /** Asks the server for a fresh code; resolves to the code or an error. */
-  onGenerate: (group: Group) => Promise<{ code?: string; error?: string }>;
+  /** The code this person just generated for this room, or "". */
+  generatedCode: string;
+  onClearGenerated: () => void;
+  /** Asks the server for a fresh code; resolves to an error message, or null on success. */
+  onGenerate: (group: Group) => Promise<string | null>;
   /** Checks the code and joins; resolves to an error message, or null on success. */
   onSubmit: (group: Group, code: string) => Promise<string | null>;
   /** Knock to join; resolves when the people inside answer (or it ends). */
@@ -31,34 +34,33 @@ const KNOCK_MESSAGES: Partial<Record<KnockResult["status"], string>> = {
 
 /**
  * Code field for a private room. In an empty room the button offers to
- * generate a code; once generated (or typed), it becomes Join. A room in use
- * can be entered with its code, an invite link, or by asking to join, which
- * notifies the people inside; the code itself is never revealed.
+ * generate a code; once generated (or typed), it becomes Join. Generating
+ * reserves nothing, so the room stays available to everyone until someone
+ * joins. A room in use can be entered with its code, an invite link, or by
+ * asking to join, which notifies the people inside.
  */
-
-export default function PrivateRoomAccess({ group, disabled, onGenerate, onSubmit, onKnock, onCancelKnock }: PrivateRoomAccessProps) {
-  const [code, setCode] = useState("");
+export default function PrivateRoomAccess({ group, disabled, generatedCode, onClearGenerated, onGenerate, onSubmit, onKnock, onCancelKnock }: PrivateRoomAccessProps) {
+  const [typed, setTyped] = useState("");
   const [knockId, setKnockId] = useState<string | null>(null);
   const [knocking, setKnocking] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(KNOCK_WAIT_SECONDS);
-  const [generated, setGenerated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const canGenerate = group.count === 0 && !group.hasActiveCode;
+  // A generated code is only good until somebody else opens the room.
+  const generated = Boolean(generatedCode) && canGenerate && !typed;
+  const missedOut = Boolean(generatedCode) && !canGenerate;
+  const code = generated ? generatedCode : typed;
   const showGenerate = canGenerate && !code.trim();
 
   async function handleGenerate() {
     setBusy(true);
     setError("");
-    const result = await onGenerate(group);
+    setTyped("");
+    const failure = await onGenerate(group);
     setBusy(false);
-    if (result.code) {
-      setCode(result.code);
-      setGenerated(true);
-    } else {
-      setError(result.error || "Could not create a code.");
-    }
+    if (failure) setError(failure);
   }
 
   // Countdown while waiting at the door.
@@ -93,7 +95,9 @@ export default function PrivateRoomAccess({ group, disabled, onGenerate, onSubmi
     setError("");
     const failure = await onSubmit(group, value);
     setBusy(false);
-    if (failure) setError(failure);
+    if (!failure) return;
+    if (generated) onClearGenerated();
+    setError(generated ? "That code is no longer valid. Generate a new one." : failure);
   }
 
   if (knockId) {
@@ -122,8 +126,8 @@ export default function PrivateRoomAccess({ group, disabled, onGenerate, onSubmi
 
   // Someone has to be inside to answer.
   const canKnock = group.count > 0 && !group.isFull;
-  // Emptied moments ago (or someone else just generated a code): briefly held.
-  const isHeld = group.count === 0 && Boolean(group.hasActiveCode) && !generated;
+  // The last person's connection dropped moments ago: briefly held for them.
+  const isHeld = group.count === 0 && Boolean(group.hasActiveCode);
 
   return (
     <form onSubmit={handleSubmit} className="mt-4 sm:mt-5">
@@ -135,8 +139,8 @@ export default function PrivateRoomAccess({ group, disabled, onGenerate, onSubmi
           type={generated ? "text" : "password"}
           value={code}
           onChange={(e) => {
-            setCode(e.target.value);
-            setGenerated(false);
+            setTyped(e.target.value);
+            if (generatedCode) onClearGenerated();
             setError("");
           }}
           placeholder="Enter code"
@@ -167,9 +171,11 @@ export default function PrivateRoomAccess({ group, disabled, onGenerate, onSubmi
       {error ? (
         <p className="mt-2 text-xs text-red-400" role="alert">{error}</p>
       ) : generated ? (
-        <p className="mt-2 text-xs text-emerald-400/90">Code ready. Join, then invite friends from inside.</p>
+        <p className="mt-2 text-xs text-emerald-400/90">Code ready. The room is yours once you join.</p>
+      ) : missedOut ? (
+        <p className="mt-2 text-xs text-amber-300/90">Someone else opened this room first.</p>
       ) : isHeld ? (
-        <p className="mt-2 text-xs text-zinc-500">Someone is about to join. Try again shortly.</p>
+        <p className="mt-2 text-xs text-zinc-500">Someone lost connection. Free again in a few seconds.</p>
       ) : null}
 
       {canKnock && (

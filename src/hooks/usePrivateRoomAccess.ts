@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
 import type { KnockResult } from "../components/PrivateRoomAccess";
 import type { Group } from "../types";
@@ -27,15 +27,19 @@ export function usePrivateRoomAccess({
   avatar: string;
   onEnter: (group: Group, credentials: RoomCredentials) => void;
 }) {
+  // The one code this person holds. A new one replaces it, here and on the server.
+  const [generated, setGenerated] = useState<{ groupId: string; code: string } | null>(null);
   // Ends the wait for a pending knock, by knock id.
   const waitersRef = useRef(new Map<string, (result: KnockResult) => void>());
 
-  function generateCode(group: Group): Promise<{ code?: string; error?: string }> {
+  /** Resolves to an error message, or null once `generated` holds the new code. */
+  function generateCode(group: Group): Promise<string | null> {
     const socket = getSocket();
-    if (!socket) return Promise.resolve({ error: NOT_CONNECTED });
+    if (!socket) return Promise.resolve(NOT_CONNECTED);
     return new Promise((resolve) => {
       socket.emit("room:generate-code", { groupId: group.id }, (reply: { ok: boolean; code?: string; error?: string }) => {
-        resolve(reply?.ok && reply.code ? { code: reply.code } : { error: reply?.error || "Could not create a code." });
+        if (reply?.ok && reply.code) setGenerated({ groupId: group.id, code: reply.code });
+        resolve(reply?.ok && reply.code ? null : reply?.error || "Could not create a code.");
       });
     });
   }
@@ -94,5 +98,9 @@ export function usePrivateRoomAccess({
     waitersRef.current.get(knockId)?.({ status: "cancelled" });
   }
 
-  return { generateCode, submitCode, askToJoin, cancelKnock };
+  /** The held code if it belongs to `group`, else "". */
+  const generatedCodeFor = (group: Group) => (generated?.groupId === group.id ? generated.code : "");
+  const clearGenerated = () => setGenerated(null);
+
+  return { generatedCodeFor, clearGenerated, generateCode, submitCode, askToJoin, cancelKnock };
 }

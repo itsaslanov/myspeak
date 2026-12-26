@@ -8,7 +8,10 @@ import type { Group, Participant } from "../types";
 import NameModal from "./NameModal";
 import Footer from "./Footer";
 import Avatar from "./Avatar";
-import WinterEffects from "./WinterEffects";
+import SnowCap from "./winter/SnowCap";
+import SnowmenLine from "./winter/SnowmenLine";
+import StringLights from "./winter/StringLights";
+import WinterScene from "./winter/WinterScene";
 import { usePrivateRoomAccess } from "../hooks/usePrivateRoomAccess";
 import PrivateRoomAccess from "./PrivateRoomAccess";
 import type { KnockResult } from "./PrivateRoomAccess";
@@ -19,23 +22,25 @@ interface GroupCardProps {
   group: Group;
   displayName: string;
   onJoin: (group: Group) => void;
-  onGenerateCode: (group: Group) => Promise<{ code?: string; error?: string }>;
+  generatedCode: string;
+  onClearGenerated: () => void;
+  onGenerateCode: (group: Group) => Promise<string | null>;
   onSubmitCode: (group: Group, code: string) => Promise<string | null>;
   onKnock: (group: Group, onWaiting: (knockId: string) => void) => Promise<KnockResult>;
   onCancelKnock: (knockId: string) => void;
   index: number;
-  /** Snow settles on this card while the winter effect is on. */
-  snowLedge: boolean;
+  /** Position among the cards with snow on top; the first also has it on phones. */
+  snowCap?: number;
 }
 
-const GroupCard = React.memo(function GroupCard({ group, displayName, onJoin, onGenerateCode, onSubmitCode, onKnock, onCancelKnock, index, snowLedge }: GroupCardProps) {
+const GroupCard = React.memo(function GroupCard({ group, displayName, onJoin, generatedCode, onClearGenerated, onGenerateCode, onSubmitCode, onKnock, onCancelKnock, index, snowCap }: GroupCardProps) {
   const isLive = group.participants.length > 0;
   return (
     <div
-      data-snow-ledge={snowLedge ? group.id : undefined}
-      className={`glass-card p-5 sm:p-6 opacity-0 animate-slide-up stagger-${Math.min(index + 1, 6)} ${isLive ? "ring-1 ring-emerald-500/20" : ""}`}
+      className={`glass-card relative p-5 sm:p-6 opacity-0 animate-slide-up stagger-${Math.min(index + 1, 6)} ${isLive ? "ring-1 ring-emerald-500/20" : ""}`}
       style={{ animationFillMode: "forwards" }}
     >
+      {snowCap !== undefined && <SnowCap seed={group.id} className={snowCap > 0 ? "hidden sm:block" : ""} />}
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-3">
           <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${isLive ? "bg-emerald-500/10" : "bg-accent/10"}`}>
@@ -98,6 +103,8 @@ const GroupCard = React.memo(function GroupCard({ group, displayName, onJoin, on
         <PrivateRoomAccess
           group={group}
           disabled={!displayName || group.isFull}
+          generatedCode={generatedCode}
+          onClearGenerated={onClearGenerated}
           onGenerate={onGenerateCode}
           onSubmit={onSubmitCode}
           onKnock={onKnock}
@@ -160,8 +167,8 @@ export default function HomePage() {
 
   const visibleGroups = useMemo(() => groups.filter((g) => !g.isFull), [groups]);
   const [winter] = useState(() => isWinterActive());
-  const snowLedgeIds = useMemo(
-    () => new Set(visibleGroups.filter((g) => !g.hasPasscode).slice(0, 3).map((g) => g.id)),
+  const snowCaps = useMemo(
+    () => new Map(visibleGroups.filter((g) => !g.hasPasscode).slice(0, 3).map((g, i) => [g.id, i])),
     [visibleGroups]
   );
   const totalOnline = useMemo(() => groups.reduce((sum, g) => sum + g.count, 0), [groups]);
@@ -246,8 +253,8 @@ export default function HomePage() {
   });
 
   return (
+    <WinterScene active={winter}>
     <main className="min-h-[100dvh] pb-[env(safe-area-inset-bottom)]">
-      {winter && <WinterEffects />}
       {(!displayName || editingName) && (
         <NameModal
           onSave={saveDisplayName}
@@ -258,10 +265,9 @@ export default function HomePage() {
         />
       )}
 
-      <div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
+      <div className="page-container flex min-h-[100dvh] flex-col py-4 sm:py-6 lg:py-8">
         <header
-          data-string-lights
-          className={`flex items-center justify-between ${winter ? "mb-12 lg:mb-14" : "mb-8 sm:mb-10 lg:mb-12"}`}
+          className={`relative flex items-center justify-between ${winter ? "mb-14 lg:mb-16" : "mb-8 sm:mb-10 lg:mb-12"}`}
         >
           <div className="flex items-center gap-2.5">
             <MySpeakLogo className="h-8 w-8 rounded-lg" />
@@ -342,6 +348,7 @@ export default function HomePage() {
               </div>
             )}
           </div>
+          <StringLights />
         </header>
 
         <section className="flex flex-1 flex-col pb-8">
@@ -386,7 +393,7 @@ export default function HomePage() {
             </div>
           ) : visibleGroups.length ? (
             <div className="flex flex-col gap-8 sm:gap-10">
-              {roomSections.map((section) => (
+              {roomSections.map((section, sectionIndex) => (
                 <section key={section.key} aria-labelledby={`rooms-${section.key}`}>
                   <div className="mb-4 flex items-center gap-3">
                     <h2
@@ -400,7 +407,10 @@ export default function HomePage() {
                       )}
                       {section.label}
                     </h2>
-                    <hr className="flex-1 border-t border-white/[0.08]" />
+                    <div className="relative flex-1">
+                      <hr className="border-t border-white/[0.08]" />
+                      {sectionIndex === 0 && <SnowmenLine />}
+                    </div>
                     <span className="shrink-0 text-xs text-zinc-500">
                       {section.rooms.length} room{section.rooms.length === 1 ? "" : "s"}
                     </span>
@@ -412,12 +422,14 @@ export default function HomePage() {
                         group={group}
                         displayName={displayName}
                         onJoin={handleJoinRequest}
+                        generatedCode={access.generatedCodeFor(group)}
+                        onClearGenerated={access.clearGenerated}
                         onGenerateCode={access.generateCode}
                         onSubmitCode={access.submitCode}
                         onKnock={access.askToJoin}
                         onCancelKnock={access.cancelKnock}
                         index={i}
-                        snowLedge={snowLedgeIds.has(group.id)}
+                        snowCap={winter ? snowCaps.get(group.id) : undefined}
                       />
                     ))}
                   </div>
@@ -440,5 +452,6 @@ export default function HomePage() {
         <Footer />
       </div>
     </main>
+    </WinterScene>
   );
 }

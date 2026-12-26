@@ -110,7 +110,7 @@ const comparisons = [
 export default function AboutPage() {
   return (
     <main className="min-h-screen flex flex-col">
-      <div className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-6 sm:py-10 lg:px-8 flex-1 flex flex-col">
+      <div className="page-container flex flex-1 flex-col py-8 sm:py-10">
         <BackButton to="/" className="mb-10" />
 
         <header className="mb-14 sm:mb-16">

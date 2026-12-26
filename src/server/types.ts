@@ -1,4 +1,4 @@
-import type { Admission, Knock, RoomSession } from "./roomAccess.ts";
+import type { Admission, Knock, PendingCode, RoomSession } from "./roomAccess.ts";
 
 export interface Participant {
   socketId: string;
@@ -24,6 +24,8 @@ export interface Group {
   participants: Map<string, Participant>;
   /** Live access session of a private room (generated code, invite epoch). In memory only. */
   session?: RoomSession | null;
+  /** Generated codes nobody has used yet, by hash. They never block the room. */
+  pendingCodes?: Map<string, PendingCode>;
   /** Last epoch handed out, so a new session never reuses an old one. */
   sessionEpoch?: number;
   /** Pending knock-to-join requests, by knock id. In memory only. */

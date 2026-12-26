@@ -119,17 +119,20 @@ describe("private room access over sockets", () => {
     const generated = await emit(host, "room:generate-code", { groupId });
     expect(generated.ok).toBe(true);
     expect(generated.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-    expect(group().session?.codeHash).toMatch(/^scrypt\$/);
+    expect(JSON.stringify([...group().pendingCodes!.keys()])).not.toContain(generated.code.replace("-", ""));
 
-    // 2. Nobody can replace a live code.
+    // 2. The room is not reserved: others can still generate their own code.
     const second = await emit(stranger, "room:generate-code", { groupId });
-    expect(second.ok).toBe(false);
+    expect(second.ok).toBe(true);
 
     // 3. A wrong code fails; the generated one works, typed loosely.
     expect(await join(stranger, "Mallory", { passcode: "AAAA-AAAA" })).toMatchObject({ ok: false, accessDenied: true });
     const hostJoin = await join(host, "Host", { passcode: generated.code.toLowerCase() });
     expect(hostJoin.ok).toBe(true);
     expect(typeof hostJoin.joinTicket).toBe("string");
+    // First one in wins: the stranger's unused code is void, and no new one is given out.
+    expect(await join(stranger, "Mallory", { passcode: second.code })).toMatchObject({ ok: false, accessDenied: true });
+    expect((await emit(stranger, "room:generate-code", { groupId })).ok).toBe(false);
 
     // 4. Invites come only from people inside.
     expect((await emit(stranger, "room:create-invite")).ok).toBe(false);
@@ -158,6 +161,39 @@ describe("private room access over sockets", () => {
     expect(fresh.ok).toBe(true);
     expect(fresh.code).not.toBe(generated.code);
     expect((await join(late, "Late", { invite: invite.token })).ok).toBe(false);
+  });
+
+  it("never lets generated codes block a room for others", async () => {
+    const rooms = await Promise.all(["A", "B", "C"].map(async (name) =>
+      createGroup(instance.ctx.state, { name: `Spam ${name}`, maxUsers: 3, passcodeHash: await hashPasscode("master"), numericIds: false })
+    ));
+    const generate = (socket: Socket, room: { id: string }) => emit(socket, "room:generate-code", { groupId: room.id });
+    const enter = (socket: Socket, room: { id: string }, passcode: string) =>
+      emit(socket, "presence:join", { groupId: room.id, displayName: "P", uid: 9, passcode });
+
+    // One person presses Generate everywhere, repeatedly.
+    const spammer = await client();
+    const codes: string[] = [];
+    for (const room of [...rooms, ...rooms]) codes.push((await generate(spammer, room)).code);
+    expect(codes.every(Boolean)).toBe(true);
+
+    // Every room still looks free, and they hold a single code.
+    const { groups } = await (await fetch(`${base}/api/groups`)).json();
+    for (const room of rooms) expect(groups.find((g: { id: string }) => g.id === room.id).hasActiveCode).toBe(false);
+    expect(rooms.map((room) => room.pendingCodes?.size ?? 0)).toEqual([0, 0, 1]);
+
+    // Someone else can generate for the same room and gets in first.
+    const other = await client();
+    const mine = await generate(other, rooms[2]);
+    expect(mine.ok).toBe(true);
+    expect((await enter(other, rooms[2], mine.code)).ok).toBe(true);
+
+    // The spammer's unused code does not open somebody else's room.
+    expect(await enter(spammer, rooms[2], codes[5])).toMatchObject({ ok: false, accessDenied: true });
+    expect((await generate(spammer, rooms[2])).ok).toBe(false);
+    // Nor does it come back to life when that room empties.
+    await emit(other, "presence:leave");
+    expect((await enter(spammer, rooms[2], codes[5])).ok).toBe(false);
   });
 
   it("frees the room at once on a deliberate leave, but holds it through a dropped connection", async () => {

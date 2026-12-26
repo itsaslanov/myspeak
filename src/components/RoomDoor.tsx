@@ -56,6 +56,8 @@ export default function RoomDoor({ group, socket, displayName, avatar, notice, o
           <PrivateRoomAccess
             group={group}
             disabled={group.isFull}
+            generatedCode={access.generatedCodeFor(group)}
+            onClearGenerated={access.clearGenerated}
             onGenerate={access.generateCode}
             onSubmit={access.submitCode}
             onKnock={access.askToJoin}

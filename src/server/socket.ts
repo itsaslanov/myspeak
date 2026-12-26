@@ -3,17 +3,19 @@ import { parseAgoraUid } from "./agora.ts";
 import { appendChatMessage, broadcastGroups, loadChatForGroup } from "./context.ts";
 import type { AppContext } from "./context.ts";
 import { normalizeClientId, serializeGroup, serializeGroups, systemMessage } from "./groups.ts";
-import { checkGroupPasscode, hashPasscode } from "./passcode.ts";
+import { checkGroupPasscode } from "./passcode.ts";
 import { socketClientIp } from "./rateLimit.ts";
 import crypto from "node:crypto";
 import {
   ADMISSION_TTL_MS,
-  CODE_CLAIM_MS,
   KNOCK_DENY_COOLDOWN_MS,
   MAX_PENDING_KNOCKS,
+  acceptsRoomCode,
+  addPendingCode,
   createAdmissionPass,
   formatRoomCode,
   generateRoomCode,
+  hashRoomCode,
 } from "./roomAccess.ts";
 import type { Group, Reply } from "./types.ts";
 
@@ -42,7 +44,7 @@ export function registerSocketHandlers(ctx: AppContext): void {
     });
   }
 
-  function scheduleSessionEnd(group: Group, delayMs = sessionGraceMs): void {
+  function scheduleSessionEnd(group: Group): void {
     if (!group.session || group.participants.size > 0) return;
     cancelSessionEnd(group);
     const timer = setTimeout(() => {
@@ -50,14 +52,9 @@ export function registerSocketHandlers(ctx: AppContext): void {
       if (groups.get(group.id) !== group || group.participants.size > 0) return;
       endSession(group);
       broadcastGroups(ctx);
-    }, delayMs);
+    }, sessionGraceMs);
     timer.unref?.();
     sessionTimers.set(group.id, timer);
-  }
-
-  /** Reads the session afresh (it can change while a handler awaits). */
-  function currentSession(group: Group) {
-    return group.session ?? null;
   }
 
   function cancelSessionEnd(group: Group): void {
@@ -189,35 +186,31 @@ export function registerSocketHandlers(ctx: AppContext): void {
   io.on("connection", (socket) => {
     socket.emit("groups:update", serializeGroups(state));
 
-    // Private rooms only: the first person into an empty room generates its
-    // code. While a session is live (people inside, or within the grace
-    // period), nobody else can replace the code.
-    socket.on("room:generate-code", async (payload: Payload, respond: unknown) => {
+    // Hands out a code for an empty private room. It reserves nothing: the room
+    // stays free for everyone until somebody joins, so pressing Generate on
+    // every card cannot keep others out.
+    socket.on("room:generate-code", (payload: Payload, respond: unknown) => {
       const reply = asReply(respond);
       const group = groups.get(String(payload?.groupId || ""));
       if (!group) return reply({ ok: false, error: "Group not found." });
       if (!group.passcode) return reply({ ok: false, error: "Only private rooms use codes." });
+      if (group.participants.size > 0 || group.session) {
+        return reply({ ok: false, error: "This room is in use. Ask someone inside for an invite link." });
+      }
 
       const limit = limiters.roomCode.hit(socketClientIp(socket, config.trustProxyHops));
       if (!limit.allowed) {
         return reply({ ok: false, status: 429, error: `Too many codes. Try again in ${limit.retryAfterSec}s.`, retryAfter: limit.retryAfterSec });
       }
 
-      if (group.participants.size > 0 || group.session) {
-        return reply({ ok: false, error: "This room is in use. Ask someone inside for an invite link." });
+      // One pending code per person: a new one replaces the last, in any room.
+      for (const other of groups.values()) {
+        other.pendingCodes?.forEach((entry, hash) => {
+          if (entry.ownerId === socket.id) other.pendingCodes!.delete(hash);
+        });
       }
-
-      // Claim synchronously (empty hash never verifies) so a second, racing
-      // request sees the session and is refused before we finish hashing.
-      const session = startSession(group, "");
       const code = generateRoomCode();
-      const codeHash = await hashPasscode(code);
-      if (currentSession(group) !== session) return reply({ ok: false, error: "This room just changed. Try again." });
-      session.codeHash = codeHash;
-
-      // Lapses on its own if nobody joins in time.
-      scheduleSessionEnd(group, CODE_CLAIM_MS);
-      broadcastGroups(ctx);
+      addPendingCode(group, code, socket.id);
       return reply({ ok: true, code: formatRoomCode(code) });
     });
 
@@ -372,9 +365,14 @@ export function registerSocketHandlers(ctx: AppContext): void {
           error: payload?.admission ? "Your approval expired. Ask to join again." : "This invite link has expired. Ask for a new one.",
         });
       }
+      const byCode = !invited && acceptsRoomCode(group, passcode);
       if (!invited) {
         const failure = await verifyPasscodeFor(socket, group, passcode);
         if (failure) return reply({ ...failure, accessDenied: true });
+        // Someone else may have opened the room in the meantime; first one wins.
+        if (byCode && !acceptsRoomCode(group, passcode)) {
+          return reply({ ok: false, accessDenied: true, error: "Someone else just opened this room. Ask to join." });
+        }
       }
       // The room may have been deleted, or this socket disconnected, while the
       // passcode was being hashed.
@@ -403,6 +401,11 @@ export function registerSocketHandlers(ctx: AppContext): void {
 
       leaveGroup(socket);
       const replaced = evictClientSessions(group, clientId, socket.id) > 0;
+
+      // First one in with a generated code opens the room under that code, and
+      // whoever opens it, all other pending codes are void.
+      if (!group.session && acceptsRoomCode(group, passcode)) startSession(group, hashRoomCode(passcode));
+      group.pendingCodes?.clear();
 
       socket.join(group.id);
       group.participants.set(socket.id, {

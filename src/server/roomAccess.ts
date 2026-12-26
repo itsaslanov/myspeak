@@ -1,12 +1,16 @@
 import crypto from "node:crypto";
 import { hmac, signatureMatches } from "./crypto.ts";
+import type { Group } from "./types.ts";
 
 /*
  * Private rooms can be opened with a code generated on the spot, and shared
- * with signed invite links. Both belong to one "session" of the room: from
- * the moment the code is generated until the room has been empty for a short
- * grace period. Ending the session wipes the code and bumps the epoch, which
- * invalidates every invite link issued during it.
+ * with signed invite links.
+ *
+ * Generating a code reserves nothing: it is a pending key that only its owner
+ * knows, and any number of people can hold one for the same empty room. The
+ * first to walk in opens the room and starts its "session"; every other
+ * pending code is void from then on. The session ends when the last person
+ * leaves, which wipes the code and invalidates its invite links (epoch).
  */
 
 /** 32 symbols without the look-alikes 0/O and 1/I, so 8 characters carry 40 bits. */
@@ -18,8 +22,9 @@ export const ROOM_CODE_LENGTH = 8;
  * so a reload does not lose it. Leaving on purpose ends the session at once.
  */
 export const SESSION_GRACE_MS = 20_000;
-/** How long a freshly generated code waits for its first person to join. */
-export const CODE_CLAIM_MS = 60_000;
+/** How long an unused code stays valid. Nobody waits for it, so it can be generous. */
+export const PENDING_CODE_TTL_MS = 10 * 60_000;
+export const MAX_PENDING_CODES = 200;
 export const INVITE_TTL_MS = 60 * 60 * 1000;
 
 /*
@@ -54,7 +59,7 @@ export function createAdmissionPass(): string {
 }
 
 export interface RoomSession {
-  /** scrypt hash of the generated code, or "" when the session has invites but no code. */
+  /** Keyed hash of the code that opened the room, or "" when it was opened without one. */
   codeHash: string;
   /** Changes with every new session; invites carry it so old links stop working. */
   epoch: number;
@@ -84,6 +89,42 @@ export function normalizeRoomCode(input: unknown): string {
 /** "K7QM9PXD" → "K7QM-9PXD", easier to read aloud and type. */
 export function formatRoomCode(code: string): string {
   return code.length === ROOM_CODE_LENGTH ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+}
+
+export interface PendingCode {
+  /** Socket that generated it; each person holds one pending code at a time. */
+  ownerId: string;
+  expiresAt: number;
+}
+
+/** Codes live in memory only, so the key can be thrown away with the process. */
+const CODE_KEY = crypto.randomBytes(32);
+
+/** Keyed hash of a code as typed, or "" for empty input. */
+export function hashRoomCode(input: unknown): string {
+  const code = normalizeRoomCode(input);
+  return code ? hmac(CODE_KEY, code) : "";
+}
+
+/** Adds a pending code for `ownerId`, dropping expired ones and the oldest past the cap. */
+export function addPendingCode(group: Group, code: string, ownerId: string, now = Date.now()): void {
+  const pending = (group.pendingCodes ??= new Map());
+  for (const [hash, entry] of pending) if (entry.expiresAt <= now) pending.delete(hash);
+  while (pending.size >= MAX_PENDING_CODES) pending.delete(pending.keys().next().value!);
+  pending.set(hashRoomCode(code), { ownerId, expiresAt: now + PENDING_CODE_TTL_MS });
+}
+
+/**
+ * Whether a generated code gets you in right now: the code of the live
+ * session, or a pending one while nobody has opened the room yet.
+ */
+export function acceptsRoomCode(group: Group, input: unknown, now = Date.now()): boolean {
+  const hash = hashRoomCode(input);
+  if (!hash) return false;
+  if (group.session) return signatureMatches(hash, group.session.codeHash);
+  if (group.participants.size > 0) return false;
+  const pending = group.pendingCodes?.get(hash);
+  return Boolean(pending && pending.expiresAt > now);
 }
 
 export interface RoomInvites {

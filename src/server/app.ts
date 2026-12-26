@@ -67,7 +67,7 @@ export function createMySpeakServer(
       agoraToken: createRateLimiter({ windowMs: 60_000, max: 30 }),
       adminLogin: createRateLimiter({ windowMs: 15 * 60_000, max: 10 }),
       passcode: createRateLimiter({ windowMs: 10 * 60_000, max: 10 }),
-      roomCode: createRateLimiter({ windowMs: 10 * 60_000, max: 5 }),
+      roomCode: createRateLimiter({ windowMs: 10 * 60_000, max: 30 }),
       invite: createRateLimiter({ windowMs: 60_000, max: 30 }),
       knock: createRateLimiter({ windowMs: 10 * 60_000, max: 3 })
     }

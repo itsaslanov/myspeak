@@ -14,7 +14,7 @@ export interface Group {
   channelName: string;
   maxUsers: number;
   hasPasscode: boolean;
-  /** A private room's code or invites are live (someone generated one or is inside). */
+  /** A private room is open: someone is inside, or was a moment ago. */
   hasActiveCode?: boolean;
   createdAt: string;
   order: number;

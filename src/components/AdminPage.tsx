@@ -368,7 +368,7 @@ export default function AdminPage() {
         </div>
       )}
 
-      <div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
+      <div className="page-container flex min-h-[100dvh] flex-col py-4 sm:py-6 lg:py-8">
         <header className="flex items-center justify-between pb-5 sm:pb-6">
           <div className="flex items-center gap-3 sm:gap-3.5">
             <MySpeakLogo className="h-10 w-10 rounded-xl" />

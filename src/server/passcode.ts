@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { safeEqual } from "./crypto.ts";
-import { normalizeRoomCode } from "./roomAccess.ts";
+import { acceptsRoomCode } from "./roomAccess.ts";
 import type { RateLimiter } from "./rateLimit.ts";
 import type { Group } from "./types.ts";
 
@@ -95,14 +95,12 @@ export async function checkGroupPasscode({
     };
   }
 
+  if (acceptsRoomCode(group, passcode)) return null;
+
+  // Not a generated code: compare with the admin's master passcode.
   const stored = group.passcode;
   const result = await verifyPasscode(passcode, stored);
   if (!result.ok) {
-    // Not the admin's master passcode: try the code generated for this session.
-    const sessionHash = group.session?.codeHash;
-    const code = normalizeRoomCode(passcode);
-    if (sessionHash && code && (await verifyPasscode(code, sessionHash)).ok) return null;
-
     limiter.hit(ip);
     return { ok: false, error: "Wrong passcode." };
   }
