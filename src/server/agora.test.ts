@@ -48,15 +48,19 @@ describe("parseAgoraUid", () => {
 });
 
 describe("issueAgoraToken", () => {
-  it("issues a token for an open group", () => {
-    const result = issueAgoraToken({ groupId: "open", uid: 1234 }, deps());
+  it("issues a token for an open group with a valid ticket", () => {
+    const d = deps();
+    const ticket = d.tickets.sign("open", 1234);
+    const result = issueAgoraToken({ groupId: "open", uid: 1234, ticket }, d);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ channelName: "myspeak-open", uid: 1234, tokenRequired: true, expiresIn: 3600 });
     expect(typeof result.body.token).toBe("string");
   });
 
   it("returns a null token when no certificate is configured", () => {
-    const result = issueAgoraToken({ groupId: "open", uid: 1234 }, deps({ appCertificate: "" }));
+    const d = deps({ appCertificate: "" });
+    const ticket = d.tickets.sign("open", 1234);
+    const result = issueAgoraToken({ groupId: "open", uid: 1234, ticket }, d);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ token: null, tokenRequired: false, expiresIn: null });
   });
@@ -67,13 +71,19 @@ describe("issueAgoraToken", () => {
   });
 
   it("rejects a channel name that is not the group's", () => {
-    expect(issueAgoraToken({ groupId: "open", channelName: "other", uid: 1234 }, deps()).status).toBe(400);
-    expect(issueAgoraToken({ groupId: "open", channelName: "myspeak-open", uid: 1234 }, deps()).status).toBe(200);
+    const d = deps();
+    const ticket = d.tickets.sign("open", 1234);
+    expect(issueAgoraToken({ groupId: "open", channelName: "other", uid: 1234, ticket }, d).status).toBe(400);
+    expect(issueAgoraToken({ groupId: "open", channelName: "myspeak-open", uid: 1234, ticket }, d).status).toBe(200);
   });
 
   it("rejects an invalid uid instead of inventing one", () => {
     expect(issueAgoraToken({ groupId: "open" }, deps()).status).toBe(400);
     expect(issueAgoraToken({ groupId: "open", uid: -5 }, deps()).status).toBe(400);
+  });
+
+  it("refuses an open group without a join ticket", () => {
+    expect(issueAgoraToken({ groupId: "open", uid: 1234 }, deps()).status).toBe(403);
   });
 
   it("refuses a passcode group without a join ticket", () => {
