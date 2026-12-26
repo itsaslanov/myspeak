@@ -128,7 +128,7 @@ CI (`.github/workflows/ci.yml`) runs lint, typecheck, tests and the build on eve
 
 ## Deployment
 
-Build with `npm run build`, then run `npm start` with `NODE_ENV=production` and the required variables set. The server serves the API, Socket.IO, and the built frontend from a single process, so any Node 22 host works (Render, Railway, Fly.io, a VPS, and so on). `Procfile` and `railway.toml` start `node dist-server/index.js`.
+Build with `npm run build`, then run `npm start` with `NODE_ENV=production` and the required variables set. The server serves the API, Socket.IO, and the built frontend from a single process, so any Node 22 host works (Render, Railway, Fly.io, a VPS, and so on). `Procfile` starts `node dist-server/index.js.
 
 You can also host the frontend separately as a static site (a `netlify.toml` is included). In that case, set `VITE_API_BASE` and `VITE_SOCKET_URL` to your API's URL at build time.
 
