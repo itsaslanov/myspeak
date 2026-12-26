@@ -47,8 +47,8 @@ export function issueAgoraToken(body: Record<string, unknown> | undefined, deps:
     return { status: 400, body: { error: "A valid uid (1 to 4294967295) is required." } };
   }
 
-  if (group.passcode && !deps.tickets.verify(body?.ticket, group.id, uid)) {
-    return { status: 403, body: { error: "Join this room with its passcode first." } };
+  if (!deps.tickets.verify(body?.ticket, group.id, uid)) {
+    return { status: 403, body: { error: "Join this room first." } };
   }
 
   const token = deps.appCertificate
