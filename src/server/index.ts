@@ -26,7 +26,7 @@ if (store) {
   console.log(`Supabase connected: ${store.url}`);
 } else {
   console.error(
-    "WARNING: Supabase is NOT configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Railway variables."
+    "WARNING: Supabase is NOT configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in your server's environment variables."
   );
 }
 
